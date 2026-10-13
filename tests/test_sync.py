@@ -487,6 +487,77 @@ def test_photos_shared_resilience():
     check(s.deleted == 0 and os.path.exists(stray), "shared leer -> kein Löschen (Guard)")
 
 
+def test_photos_open_retry():
+    """Photos-Dienst kurz nicht erreichbar -> wiederholen statt sofort Fehler; Ursache loggen."""
+    p = FakePhotoAsset("PO1", "O.JPG", content=b"o")
+    url_map = dict(p._content)
+
+    class FlakyApi(FakeApi):
+        def __init__(self, fails, msg, **kw):
+            self.fails, self.msg, self.calls = fails, msg, 0
+            super().__init__(**kw)
+
+        @property
+        def photos(self):
+            self.calls += 1
+            if self.calls <= self.fails:
+                raise RuntimeError(self.msg)
+            return self._real
+
+        @photos.setter
+        def photos(self, value):
+            self._real = value  # FakeApi.__init__ setzt es einmal
+
+    waits = []
+    echt = photos._sleep
+    photos._sleep = waits.append
+    try:
+        # 2 Fehlschlaege, dann ok -> Lauf gerettet, 2 Wartezeiten 20/40
+        dest = tempfile.mkdtemp(prefix="photoopen_")
+        api = FlakyApi(2, "Photos service not available", photos_assets=[p], url_map=url_map)
+        s = photos.sync_photos(api, dest, "x@example.com")
+        check(s.errors == 0 and s.downloaded == 1, f"photos-open: gerettet (err={s.errors}, dl={s.downloaded})")
+        check(waits == [20.0, 40.0], f"photos-open: Backoff 20/40 ({waits})")
+
+        # dauerhaft weg -> nach 5 Versuchen Fehler, 5 min ueberbrueckt, nichts geloescht
+        waits.clear()
+        dest2 = tempfile.mkdtemp(prefix="photoopen2_")
+        keep = os.path.join(dest2, "Photos", "2023", "07", "bleibt.jpg")
+        os.makedirs(os.path.dirname(keep))
+        with open(keep, "wb") as fh:
+            fh.write(b"x")
+        api2 = FlakyApi(99, "iCloud Photo Library not finished indexing. Please try again in a few minutes.",
+                        photos_assets=[p], url_map=url_map)
+        s2 = photos.sync_photos(api2, dest2, "x@example.com")
+        check(s2.errors == 1, f"photos-open: Dauerausfall = 1 Fehler (war {s2.errors})")
+        check(api2.calls == 5, f"photos-open: 5 Versuche (waren {api2.calls})")
+        check(waits == [20.0, 40.0, 80.0, 160.0], f"photos-open: ~5 min Fenster ({waits})")
+        check(os.path.exists(keep) and s2.deleted == 0, "photos-open: Ausfall loescht nichts")
+
+        # nicht-transienter Fehler -> sofort, ohne Warten
+        waits.clear()
+        api3 = FlakyApi(99, "ganz anderer Fehler", photos_assets=[p], url_map=url_map)
+        s3 = photos.sync_photos(api3, tempfile.mkdtemp(prefix="photoopen3_"), "x@example.com")
+        check(s3.errors == 1 and api3.calls == 1 and waits == [],
+              f"photos-open: unbekannter Fehler ohne Retry (calls={api3.calls}, waits={waits})")
+    finally:
+        photos._sleep = echt
+
+
+def test_describe_error_cause():
+    """pyicloud versteckt den echten Grund in __cause__; das Log muss ihn zeigen."""
+    try:
+        try:
+            raise ValueError("HTTP 503 vom CloudKit")
+        except ValueError as inner:
+            raise RuntimeError("Photos service not available") from inner
+    except RuntimeError as outer:
+        txt = util.describe_error(outer)
+    check("Photos service not available" in txt and "HTTP 503 vom CloudKit" in txt,
+          f"describe_error: Ursache sichtbar ({txt})")
+    check(util.describe_error(RuntimeError("nur ich")) == "nur ich", "describe_error: ohne Ursache unveraendert")
+
+
 # --- Contacts ---------------------------------------------------------------
 
 def test_contacts():
@@ -1104,6 +1175,8 @@ if __name__ == "__main__":
     test_photos()
     test_photos_shared_library()
     test_photos_shared_resilience()
+    test_photos_open_retry()
+    test_describe_error_cause()
     test_contacts()
     test_mail()
     test_mail_uid_traversal_blocked()

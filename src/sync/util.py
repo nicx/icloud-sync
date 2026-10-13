@@ -61,6 +61,19 @@ def is_retryable(exc: BaseException) -> bool:
     return any(s in text for s in ("throttl", "rate limit", "timeout", "temporarily"))
 
 
+def describe_error(exc: BaseException) -> str:
+    """Fehlertext inkl. der Ursache (``__cause__``/``__context__``), falls vorhanden.
+
+    pyicloud wandelt manche Apple-Fehler in eine allgemeine Meldung um (z. B. "Photos service
+    not available") und hängt den echten Grund nur als Ursache an — ohne sie sieht das Log
+    weder HTTP-Status noch Apples Begründung.
+    """
+    cause = exc.__cause__ or exc.__context__
+    if cause is None or cause is exc:
+        return str(exc)
+    return f"{exc} (Ursache: {type(cause).__name__}: {cause})"
+
+
 def with_retries(
     func: Callable[[], T],
     *,
@@ -68,11 +81,12 @@ def with_retries(
     base_delay: float = 2.0,
     sleep: Callable[[float], None] = time.sleep,
     label: str = "operation",
+    retryable: Callable[[BaseException], bool] = is_retryable,
 ) -> T:
     """Führt ``func`` aus und wiederholt bei retrybaren Fehlern mit exponentiellem Backoff.
 
-    Nicht-retrybare Exceptions werden sofort weitergereicht. ``sleep`` ist injizierbar
-    (für Tests). Apple nicht hämmern — daher konservative Defaults.
+    Nicht-retrybare Exceptions werden sofort weitergereicht (``retryable`` entscheidet,
+    Default :func:`is_retryable`). ``sleep`` ist injizierbar (für Tests). Apple nicht hämmern — daher konservative Defaults.
     """
     last: Optional[BaseException] = None
     for attempt in range(1, attempts + 1):
@@ -80,11 +94,11 @@ def with_retries(
             return func()
         except Exception as exc:  # noqa: BLE001 - bewusst breit, Klassifizierung via is_retryable
             last = exc
-            if attempt == attempts or not is_retryable(exc):
+            if attempt == attempts or not retryable(exc):
                 raise
             delay = base_delay * (2 ** (attempt - 1))
             LOGGER.warning("%s fehlgeschlagen (Versuch %d/%d): %s — warte %.1fs",
-                           label, attempt, attempts, exc, delay)
+                           label, attempt, attempts, describe_error(exc), delay)
             sleep(delay)
     # Unerreichbar, aber für den Typchecker:
     assert last is not None

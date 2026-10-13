@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -55,6 +56,30 @@ def _emit(stats: PhotoStats, seen: int, progress_cb) -> None:
     if progress_cb is not None:
         progress_cb({"downloaded": stats.downloaded, "skipped": stats.skipped,
                      "deleted": stats.deleted, "errors": stats.errors, "seen": seen})
+
+
+# Apples Photos-Dienst ist zeitweise nicht ansprechbar ("Photos service not available",
+# "iCloud Photo Library not finished indexing. Please try again in a few minutes."). Das
+# betraf ab 2026-10-08 fast täglich mehrere Accounts gleichzeitig und war nach Minuten bis
+# Stunden vorbei. 5 Versuche ab 20 s (20+40+80+160 = 5 min) überbrücken kurze Aussetzer,
+# ohne einen langen Ausfall endlos zu blockieren (Läufe sind serialisiert).
+_OPEN_ATTEMPTS = 5
+_OPEN_BASE_DELAY = 20.0
+_sleep = time.sleep  # für Tests ersetzbar
+
+
+def _photos_unavailable(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return (util.is_retryable(exc)
+            or "photos service not available" in text
+            or "not finished indexing" in text)
+
+
+def _with_open_retries(func, apple_id: str, what: str):
+    """Öffnet Photos-Bibliothek/-Liste und wiederholt bei vorübergehender Nichterreichbarkeit."""
+    return util.with_retries(func, attempts=_OPEN_ATTEMPTS, base_delay=_OPEN_BASE_DELAY,
+                             sleep=lambda d: _sleep(d), label=f"[{apple_id}] {what}",
+                             retryable=_photos_unavailable)
 
 
 def sync_photos(api, dest_base_path: str, apple_id: str, progress_cb=None,
@@ -93,9 +118,9 @@ def _shared_album_sources(api, apple_id: str) -> list:
     """
     sources: list = []
     try:
-        libraries = api.photos.libraries
+        libraries = _with_open_retries(lambda: api.photos.libraries, apple_id, "Geteilte Mediatheken")
     except Exception as exc:  # noqa: BLE001
-        LOGGER.warning("[%s] Geteilte Mediatheken nicht abrufbar: %s", apple_id, exc)
+        LOGGER.warning("[%s] Geteilte Mediatheken nicht abrufbar: %s", apple_id, util.describe_error(exc))
         return sources
     try:
         items = list(libraries.items()) if hasattr(libraries, "items") else list(libraries)
@@ -123,9 +148,9 @@ def _sync_into(api, photos_dest: Path, album_sources: list, apple_id: str, stats
 
     for source in album_sources:
         try:
-            iterator = iter(source())
+            iterator = _with_open_retries(lambda: iter(source()), apple_id, f"{label}-Bibliothek")
         except Exception as exc:  # noqa: BLE001
-            LOGGER.error("[%s] %s-Bibliothek nicht lesbar: %s", apple_id, label, exc)
+            LOGGER.error("[%s] %s-Bibliothek nicht lesbar: %s", apple_id, label, util.describe_error(exc))
             stats.errors += 1
             complete = False  # Quelle unlesbar -> kein Pruning (Inhalt unbekannt)
             continue
