@@ -46,10 +46,15 @@ class PhotoStats:
     deleted: int = 0
     errors: int = 0
     error_ids: list[str] = field(default_factory=list)
+    # True, wenn Apple die Bibliothek gerade indiziert und sie trotz Retry nicht zu öffnen war.
+    # Das ist KEIN Fehler (nichts geht verloren, der nächste Lauf holt es nach); der Aufrufer
+    # eskaliert erst, wenn das über längere Zeit anhält.
+    deferred: bool = False
 
     def summary(self) -> str:
-        return (f"Photos: {self.downloaded} Assets geladen ({self.components} Dateien), "
+        text = (f"Photos: {self.downloaded} Assets geladen ({self.components} Dateien), "
                 f"{self.skipped} unverändert, {self.deleted} entfernt, {self.errors} Fehler")
+        return text + (" [zurückgestellt: Apple indiziert die Bibliothek]" if self.deferred else "")
 
 
 def _emit(stats: PhotoStats, seen: int, progress_cb) -> None:
@@ -73,6 +78,15 @@ def _photos_unavailable(exc: BaseException) -> bool:
     return (util.is_retryable(exc)
             or "photos service not available" in text
             or "not finished indexing" in text)
+
+
+def _is_indexing(exc: BaseException) -> bool:
+    """True, wenn Apple die Bibliothek gerade indiziert ("not finished indexing").
+
+    pyicloud meldet das als allgemeines "Photos service not available"; der eigentliche Grund
+    steht nur in der Ursache (``__cause__``), daher wird die ganze Kette geprüft.
+    """
+    return "not finished indexing" in util.describe_error(exc).lower()
 
 
 def _with_open_retries(func, apple_id: str, what: str):
@@ -150,6 +164,12 @@ def _sync_into(api, photos_dest: Path, album_sources: list, apple_id: str, stats
         try:
             iterator = _with_open_retries(lambda: iter(source()), apple_id, f"{label}-Bibliothek")
         except Exception as exc:  # noqa: BLE001
+            if _is_indexing(exc):
+                LOGGER.warning("[%s] %s: Apple indiziert die Bibliothek gerade -> in diesem Lauf "
+                               "übersprungen, kein Löschen (%s)", apple_id, label, util.describe_error(exc))
+                stats.deferred = True
+                complete = False  # Inhalt unbekannt -> kein Pruning
+                continue
             LOGGER.error("[%s] %s-Bibliothek nicht lesbar: %s", apple_id, label, util.describe_error(exc))
             stats.errors += 1
             complete = False  # Quelle unlesbar -> kein Pruning (Inhalt unbekannt)

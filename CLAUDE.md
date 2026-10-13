@@ -228,6 +228,14 @@ SHA1-Asset-ID als Präfix gelöst. **Live Photos**: Original (`original`) **und*
 (`original_video`) werden beide gesichert. Originale, nicht optimierte Versionen. Streaming über
 die authentifizierte Session. Refaktoriert auf `_sync_into(dest_dir, album_sources, …)` mit
 eigenem `expected`-Set + Prune-Scope je Ablage.
+**Apple indiziert die Bibliothek** (ab 2026-10-08 fast täglich, mehrere Accounts): pyicloud meldet
+`PyiCloudServiceNotActivatedException: iCloud Photo Library not finished indexing` als allgemeines
+„Photos service not available" (echter Grund nur in `__cause__`, daher `util.describe_error`).
+Bibliothek öffnen wird 5× ab 20 s wiederholt (≈5 min). Hilft das nicht, gilt der Lauf als
+**zurückgestellt** (`PhotoStats.deferred`): kein Fehler, kein Prune, keine Fehler-Mail. Eskalation zu
+`error` erst, wenn `user.last_photos_ok` älter als 24 h ist (`engine.photos_deferred_reason`; die Uhr
+startet beim ersten Aufschub, jeder saubere Photos-Lauf setzt sie neu). Andere Ursachen bleiben Fehler.
+
 **Geteilte Mediathek** (optional, `user.sync_shared_photos`): die iCloud Shared Photo Library
 liegt in **separaten** Zonen (`SharedSync-…`, `scope="shared-library"`) und ist **nicht** in
 `api.photos.all` — sie kommt über `api.photos.libraries` (`_shared_album_sources`, best-effort

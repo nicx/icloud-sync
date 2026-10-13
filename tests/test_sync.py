@@ -526,7 +526,7 @@ def test_photos_open_retry():
         os.makedirs(os.path.dirname(keep))
         with open(keep, "wb") as fh:
             fh.write(b"x")
-        api2 = FlakyApi(99, "iCloud Photo Library not finished indexing. Please try again in a few minutes.",
+        api2 = FlakyApi(99, "Photos service not available",  # ohne "indexing"-Ursache = echter Fehler
                         photos_assets=[p], url_map=url_map)
         s2 = photos.sync_photos(api2, dest2, "x@example.com")
         check(s2.errors == 1, f"photos-open: Dauerausfall = 1 Fehler (war {s2.errors})")
@@ -542,6 +542,90 @@ def test_photos_open_retry():
               f"photos-open: unbekannter Fehler ohne Retry (calls={api3.calls}, waits={waits})")
     finally:
         photos._sleep = echt
+
+
+def test_photos_indexing_deferred():
+    """Apple indiziert die Bibliothek: zurückstellen statt Fehler; andere Ursachen bleiben Fehler."""
+    from datetime import datetime, timedelta, timezone
+    p = FakePhotoAsset("PI1", "I.JPG", content=b"i")
+    url_map = dict(p._content)
+
+    class DownApi(FakeApi):
+        def __init__(self, cause_msg, **kw):
+            self.cause_msg = cause_msg
+            super().__init__(**kw)
+
+        @property
+        def photos(self):
+            try:
+                raise RuntimeError(self.cause_msg)
+            except RuntimeError as inner:
+                raise RuntimeError("Photos service not available") from inner
+
+        @photos.setter
+        def photos(self, value):
+            pass
+
+    echt = photos._sleep
+    photos._sleep = lambda d: None
+    try:
+        idx = "iCloud Photo Library not finished indexing. Please try again in a few minutes."
+        dest = tempfile.mkdtemp(prefix="photoidx_")
+        keep = os.path.join(dest, "Photos", "2023", "07", "bleibt.jpg")
+        os.makedirs(os.path.dirname(keep))
+        with open(keep, "wb") as fh:
+            fh.write(b"x")
+        s1 = photos.sync_photos(DownApi(idx, photos_assets=[p], url_map=url_map), dest, "x@example.com")
+        check(s1.deferred is True and s1.errors == 0,
+              f"photos-idx: zurückgestellt ohne Fehler (deferred={s1.deferred}, err={s1.errors})")
+        check(os.path.exists(keep) and s1.deleted == 0, "photos-idx: nichts gelöscht")
+
+        s2 = photos.sync_photos(DownApi("HTTP 503 vom CloudKit", photos_assets=[p], url_map=url_map),
+                                tempfile.mkdtemp(prefix="photoidx2_"), "x@example.com")
+        check(s2.deferred is False and s2.errors == 1,
+              f"photos-idx: andere Ursache bleibt Fehler (deferred={s2.deferred}, err={s2.errors})")
+
+        # --- Eskalation (reine Funktion) ---
+        now = datetime(2026, 10, 14, 12, 0, tzinfo=timezone.utc)
+        u = User(apple_id="esc@example.com")
+        check(engine.photos_deferred_reason(u, now) is None and u.last_photos_ok == now.isoformat(),
+              "photos-idx: erster Aufschub startet die 24-h-Uhr, noch kein Fehler")
+        u.last_photos_ok = (now - timedelta(hours=23)).isoformat()
+        check(engine.photos_deferred_reason(u, now) is None, "photos-idx: nach 23 h noch kein Fehler")
+        u.last_photos_ok = (now - timedelta(hours=25)).isoformat()
+        check(engine.photos_deferred_reason(u, now) is not None, "photos-idx: nach 25 h Eskalation")
+        u.last_photos_ok = (now - timedelta(hours=25)).replace(tzinfo=None).isoformat()
+        check(engine.photos_deferred_reason(u, now) is not None, "photos-idx: naive Zeit wird als UTC gelesen")
+        u.last_photos_ok = "kaputt"
+        check(engine.photos_deferred_reason(u, now) is None, "photos-idx: kaputte Zeit startet Uhr neu")
+
+        # --- durch den echten run_user-Pfad ---
+        from src.auth import session as sess, keychain
+        keychain.get_password = lambda aid: "secret"
+        sess.login = lambda aid, pw: sess.LoginResult(api=DownApi(idx, photos_assets=[p], url_map=url_map))
+        d3 = tempfile.mkdtemp(prefix="photoidx3_")
+        frisch = User(apple_id="f@example.com", sync_drive=False, sync_photos=True, dest_base_path=d3,
+                      last_photos_ok=(datetime.now(timezone.utc) - timedelta(hours=2)).isoformat())
+        st = engine.run_user(frisch)
+        check(st == UserStatus.OK, f"photos-idx: run_user OK bei Aufschub < 24 h (war {st})")
+        alt = User(apple_id="a@example.com", sync_drive=False, sync_photos=True, dest_base_path=d3,
+                   last_photos_ok=(datetime.now(timezone.utc) - timedelta(hours=30)).isoformat())
+        check(engine.run_user(alt) == UserStatus.ERROR, "photos-idx: run_user ERROR nach > 24 h")
+
+        # sauberer Photos-Lauf setzt die Uhr zurück
+        gut = FakeApi(photos_assets=[p], url_map=url_map)
+        sess.login = lambda aid, pw: sess.LoginResult(api=gut)
+        alt.last_photos_ok = (datetime.now(timezone.utc) - timedelta(hours=30)).isoformat()
+        check(engine.run_user(alt) == UserStatus.OK, "photos-idx: sauberer Lauf wieder OK")
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(alt.last_photos_ok)
+        check(age < timedelta(minutes=5), f"photos-idx: last_photos_ok neu gesetzt (Alter {age})")
+    finally:
+        photos._sleep = echt
+
+    rt = User.from_dict(User(apple_id="r@x", last_photos_ok="2026-10-14T10:00:00+00:00").to_dict())
+    check(rt.last_photos_ok == "2026-10-14T10:00:00+00:00", "user: last_photos_ok Roundtrip")
+    check(User.from_dict({"apple_id": "alt@example.com"}).last_photos_ok is None,
+          "user: last_photos_ok Default None (alte JSON)")
 
 
 def test_describe_error_cause():
@@ -1176,6 +1260,7 @@ if __name__ == "__main__":
     test_photos_shared_library()
     test_photos_shared_resilience()
     test_photos_open_retry()
+    test_photos_indexing_deferred()
     test_describe_error_cause()
     test_contacts()
     test_mail()

@@ -65,6 +65,7 @@ class User:
     status: UserStatus = UserStatus.IDLE
     last_run: Optional[str] = None
     last_error: Optional[str] = None  # Klartext-Grund des letzten Fehlers (für Menü/Notification)
+    last_photos_ok: Optional[str] = None  # ISO-Zeit des letzten sauberen Photos-Laufs (Eskalation bei Apple-Indizierung)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -91,6 +92,7 @@ class User:
             status=status_enum,
             last_run=raw.get("last_run"),
             last_error=raw.get("last_error"),
+            last_photos_ok=raw.get("last_photos_ok"),
         )
 
 

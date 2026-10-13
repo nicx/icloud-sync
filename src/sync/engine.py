@@ -14,7 +14,7 @@ import os
 import shutil
 import socket
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from .. import notify
@@ -60,6 +60,31 @@ def is_online(host: str = _REACHABILITY_HOST, port: int = _REACHABILITY_PORT,
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+# Apple indiziert Fotobibliotheken zeitweise neu und lässt sie dann nicht öffnen. Das ist bis zu
+# dieser Dauer kein Fehler (nächster Lauf holt es nach); hält es länger an, wird eskaliert.
+PHOTOS_DEFERRED_MAX = timedelta(hours=24)
+
+
+def photos_deferred_reason(user: User, now: datetime) -> Optional[str]:
+    """Fehlergrund, wenn Photos zu lange nur "zurückgestellt" war; sonst ``None``.
+
+    Die 24-h-Uhr startet beim ersten zurückgestellten Lauf (``last_photos_ok`` noch leer) und
+    wird bei jedem sauberen Photos-Lauf neu gesetzt.
+    """
+    try:
+        ref = datetime.fromisoformat(user.last_photos_ok) if user.last_photos_ok else None
+    except ValueError:
+        ref = None
+    if ref is None:
+        user.last_photos_ok = now.isoformat()
+        return None
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    if now - ref > PHOTOS_DEFERRED_MAX:
+        return "Photos seit über 24 h nicht abrufbar (Apple indiziert die Bibliothek)"
+    return None
 
 
 def needs_web_login(user: User) -> bool:
@@ -172,6 +197,13 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
                             msg = f"Photos: {ps.errors} Fehler"
                             reasons.append(msg)
                             notify.notify("iCloud Sync – Photos-Fehler", f"{user.apple_id}: {msg}")
+                        elif ps.deferred:
+                            msg = photos_deferred_reason(user, datetime.now(timezone.utc))
+                            if msg:
+                                reasons.append(msg)
+                                notify.notify("iCloud Sync – Photos-Fehler", f"{user.apple_id}: {msg}")
+                        else:
+                            user.last_photos_ok = _now_iso()
                 except Exception as exc:  # noqa: BLE001 - harter, unerwarteter Fehler
                     LOGGER.exception("Drive/Photos-Sync für %s abgebrochen", user.apple_id)
                     reasons.append(f"Drive/Photos-Sync abgebrochen: {exc}")
