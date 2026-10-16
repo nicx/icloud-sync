@@ -529,7 +529,7 @@ class PreferencesWindowController(NSObject):
             ui_appkit.alert("2FA nötig", "Bitte erneut über Re-Auth versuchen.", "warning")
             return False
         code = ui_appkit.ask_text("Zwei-Faktor-Authentifizierung",
-                                  "6-stelliger Code von einem vertrauenswürdigen Apple-Gerät:")
+                                  "6-stelliger Code — vom Apple-Gerät (Popup) oder per SMS:")
         if not code:
             return False
         if self.facade.submit_2fa(api, code):

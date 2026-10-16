@@ -628,6 +628,58 @@ def test_photos_indexing_deferred():
           "user: last_photos_ok Default None (alte JSON)")
 
 
+def test_submit_2fa_sms_fallback():
+    """Popup-Code und SMS-Code werden beide akzeptiert (Geräte-Route lehnt SMS-Codes ab)."""
+    from src.auth import session as sess
+    from pyicloud.exceptions import PyiCloudAPIResponseException, PyiCloudNoTrustedNumberAvailable
+
+    class FakeAuth:
+        def __init__(self, device_code=None, sms_code=None, sms_raises=None):
+            self.device_code, self.sms_code, self.sms_raises = device_code, sms_code, sms_raises
+            self.requires_2sa = True
+            self.is_trusted_session = False
+            self.sms_calls = 0
+            self.trusted = 0
+
+        def validate_2fa_code(self, code):
+            return code == self.device_code
+
+        def _validate_sms_code(self, code):
+            self.sms_calls += 1
+            if self.sms_raises:
+                raise self.sms_raises
+            if code != self.sms_code:
+                raise PyiCloudAPIResponseException("falscher Code")
+
+        def trust_session(self):
+            self.trusted += 1
+            self.requires_2sa = False
+            self.is_trusted_session = True
+            return True
+
+    a = FakeAuth(device_code="111111", sms_code="222222")
+    check(sess.submit_2fa_code(a, "111111") is True and a.sms_calls == 0,
+          "2fa: Popup-Code geht ohne SMS-Versuch durch")
+
+    b = FakeAuth(device_code="111111", sms_code="222222")
+    check(sess.submit_2fa_code(b, "222222") is True and b.sms_calls == 1 and b.trusted >= 1,
+          f"2fa: SMS-Code wird über den Fallback akzeptiert (sms_calls={b.sms_calls}, trusted={b.trusted})")
+
+    c = FakeAuth(device_code="111111", sms_code="222222")
+    check(sess.submit_2fa_code(c, "999999") is False, "2fa: falscher Code wird abgelehnt")
+    check(c.trusted == 0, "2fa: falscher Code vertraut die Session nicht")
+
+    d = FakeAuth(device_code="111111", sms_raises=PyiCloudNoTrustedNumberAvailable())
+    check(sess.submit_2fa_code(d, "222222") is False, "2fa: ohne SMS-Nummer sauber abgelehnt, kein Absturz")
+
+    class NoSms:  # pyicloud-Drift: privater Endpunkt existiert nicht mehr
+        requires_2sa = True
+        is_trusted_session = False
+        def validate_2fa_code(self, code):
+            return False
+    check(sess.submit_2fa_code(NoSms(), "222222") is False, "2fa: fehlender SMS-Endpunkt wird abgefangen")
+
+
 def test_describe_error_cause():
     """pyicloud versteckt den echten Grund in __cause__; das Log muss ihn zeigen."""
     try:
@@ -1262,6 +1314,7 @@ if __name__ == "__main__":
     test_photos_open_retry()
     test_photos_indexing_deferred()
     test_describe_error_cause()
+    test_submit_2fa_sms_fallback()
     test_contacts()
     test_mail()
     test_mail_uid_traversal_blocked()

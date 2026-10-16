@@ -94,16 +94,47 @@ def login(apple_id: str, password: str) -> LoginResult:
     return LoginResult(api=api)
 
 
+def _validate_sms_fallback(api: PyiCloudService, code: str) -> bool:
+    """Prüft ``code`` zusätzlich gegen Apples SMS-Endpunkt.
+
+    Hintergrund: Bei Accounts mit vertrauten Geräten wählt pyicloud für ``validate_2fa_code`` die
+    Geräte-Route (Popup-Code). Apple schickt aber parallel einen SMS-Code an die hinterlegte
+    Nummer, und der wird an diesem Endpunkt immer abgelehnt (annabell, 2026-10-16: Bridge-Route,
+    ``has_trusted_devices``, ``mode == sms``). pyicloud kennt den SMS-Endpunkt
+    (``_validate_sms_code``), nutzt ihn aber nur, wenn die Zustellung vorher als "sms" festgelegt
+    wurde — das passiert nur über ``request_2fa_code()``, das wir nicht aufrufen.
+    Privater pyicloud-Zugriff ist hier erlaubt: dies ist die einzige pyicloud-Stelle (Fallstrick #7).
+    """
+    validate = getattr(api, "_validate_sms_code", None)
+    if validate is None:
+        return False
+    try:
+        validate(code)
+        api.trust_session()
+        return not api.requires_2sa
+    except PyiCloudException as exc:
+        LOGGER.info("SMS-Code-Validierung fehlgeschlagen: %s", exc)
+        return False
+
+
 def submit_2fa_code(api: PyiCloudService, code: str) -> bool:
     """Validiert einen 2FA-Code und vertraut anschließend der Session.
 
+    Akzeptiert sowohl den Code vom vertrauten Gerät (Popup) als auch den per SMS: schlägt der
+    Geräte-Weg fehl, wird derselbe Code gegen den SMS-Endpunkt geprüft. Ein falscher Code kostet
+    so höchstens einen zusätzlichen Fehlversuch bei Apple.
+
     :return: True, wenn der Code akzeptiert wurde.
     """
+    ok = False
     try:
         ok = api.validate_2fa_code(code)
     except PyiCloudException as exc:
         LOGGER.error("2FA-Validierung fehlgeschlagen: %s", exc)
-        return False
+    if not ok:
+        ok = _validate_sms_fallback(api, code)
+        if ok:
+            LOGGER.info("2FA-Code über den SMS-Weg akzeptiert.")
     if not ok:
         return False
     # Trust verlängert das Fenster und persistiert die Cookies -> künftige Starts ohne 2FA.
