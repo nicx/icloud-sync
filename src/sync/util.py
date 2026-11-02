@@ -7,6 +7,7 @@ auf ``auth.session`` (und die Aufrufer in ``drive``/``photos``) beschränkt blei
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import sys
@@ -52,10 +53,83 @@ def _status_of(exc: BaseException) -> Optional[int]:
     return None
 
 
+# --- Aussetzer des Netzlaufwerks (SMB) --------------------------------------------------
+# Der Ziel-Mount (/Volumes/macmini_data) bricht gelegentlich für Sekunden bis Minuten weg;
+# Schreibzugriffe scheitern dann mit EACCES/ENOENT/EIO auf den Mount-Pfad. Beobachtet u. a.
+# 2026-11-01 19:02 (familie: 261 Kontakte "Permission denied", Mail-Ordner nicht anlegbar,
+# Lauf = error), davor bei timo mehrfach mitten im Drive-Lauf. Statt den Fehler sofort zu
+# zählen, wartet die betroffene Operation auf den Mount und versucht es erneut.
+_MOUNT_ERRNOS = {errno.EACCES, errno.ENOENT, errno.EIO, errno.ENXIO, errno.ENOTCONN,
+                 errno.ETIMEDOUT, errno.ESTALE, errno.EHOSTDOWN, errno.ENETDOWN,
+                 errno.ENETUNREACH}
+MOUNT_WAIT_MAX = 300.0     # so lange auf die Rückkehr des Mounts warten (s)
+MOUNT_POLL = 10.0          # Abstand der Prüfungen (s)
+MOUNT_SETTLE = 5.0         # Ruhepause nach der Rückkehr, bevor weitergeschrieben wird (s)
+_MOUNT_COOLDOWN = 60.0     # kam der Mount nicht zurück: so lange danach sofort aufgeben
+_mount_down_until = 0.0    # monotonic-Zeit; davor wird gar nicht erst gewartet
+_mount_sleep = time.sleep  # für Tests ersetzbar
+
+
+def mount_root(path: object) -> Optional[Path]:
+    """``/Volumes/<name>`` zu einem Pfad — ``None``, wenn der Pfad nicht auf einem Mount liegt."""
+    parts = Path(str(path)).parts
+    if len(parts) >= 3 and parts[0] == "/" and parts[1] == "Volumes":
+        return Path("/", "Volumes", parts[2])
+    return None
+
+
+def is_mount_error(exc: BaseException) -> bool:
+    """True bei Dateifehlern, die zu einem Mount-Aussetzer passen (nur Pfade unter /Volumes)."""
+    return (isinstance(exc, OSError) and exc.errno in _MOUNT_ERRNOS
+            and mount_root(exc.filename) is not None)
+
+
+def _mount_ok(root: Path) -> bool:
+    """Mount erreichbar? Echter Zugriff (Auflisten), nicht nur ``isdir`` — ein hängender Mount
+    kann als Ordner sichtbar bleiben und trotzdem Permission denied liefern."""
+    try:
+        os.listdir(root)
+        return True
+    except OSError:
+        return False
+
+
+def wait_for_mount(path: object, max_wait: Optional[float] = None) -> bool:
+    """Wartet, bis der Mount zu ``path`` wieder erreichbar ist.
+
+    :return: True, wenn er erreichbar ist (auch sofort); False, wenn er nicht zurückkam oder
+        kürzlich schon ein Wartefenster ergebnislos ablief (Schutz: bei dauerhaft totem Mount
+        nicht für jede einzelne Datei erneut minutenlang warten).
+    """
+    global _mount_down_until
+    root = mount_root(path)
+    if root is None:
+        return False
+    if time.monotonic() < _mount_down_until:
+        return False
+    limit = MOUNT_WAIT_MAX if max_wait is None else max_wait
+    waited = 0.0
+    while not _mount_ok(root):
+        if waited >= limit:
+            LOGGER.error("Mount %s nach %.0f s nicht zurück — gebe auf.", root, waited)
+            _mount_down_until = time.monotonic() + _MOUNT_COOLDOWN
+            return False
+        if waited == 0.0:
+            LOGGER.warning("Mount %s nicht erreichbar — warte bis zu %.0f s.", root, limit)
+        _mount_sleep(MOUNT_POLL)
+        waited += MOUNT_POLL
+    if waited:
+        LOGGER.warning("Mount %s nach %.0f s wieder da.", root, waited)
+        _mount_sleep(MOUNT_SETTLE)
+    return True
+
+
 def is_retryable(exc: BaseException) -> bool:
     """True, wenn die Exception auf ein transientes/Throttling-Problem hindeutet."""
     status = _status_of(exc)
     if status in _RETRYABLE_STATUS:
+        return True
+    if is_mount_error(exc):
         return True
     text = str(exc).lower()
     return any(s in text for s in ("throttl", "rate limit", "timeout", "temporarily"))
@@ -96,6 +170,12 @@ def with_retries(
             last = exc
             if attempt == attempts or not retryable(exc):
                 raise
+            if is_mount_error(exc):
+                LOGGER.warning("%s fehlgeschlagen (Versuch %d/%d): %s — warte auf den Mount",
+                               label, attempt, attempts, describe_error(exc))
+                if not wait_for_mount(exc.filename):
+                    raise
+                continue
             delay = base_delay * (2 ** (attempt - 1))
             LOGGER.warning("%s fehlgeschlagen (Versuch %d/%d): %s — warte %.1fs",
                            label, attempt, attempts, describe_error(exc), delay)
@@ -156,12 +236,14 @@ def stream_to_file(response, dest: Path, chunk_size: int = CHUNK_SIZE) -> int:
 
 def write_empty_file(dest: Path) -> None:
     """Legt eine leere Datei an (für 0-Byte-iCloud-Dateien, die kein Download erlauben)."""
-    _atomic_write(dest, lambda fh: None)
+    with_retries(lambda: _atomic_write(dest, lambda fh: None), attempts=3,
+                 retryable=is_mount_error, label=f"write:{dest.name}")
 
 
 def write_bytes(dest: Path, data: bytes) -> int:
     """Schreibt ``data`` atomar (`.part`+rename) nach ``dest`` und liefert die Byte-Anzahl."""
-    _atomic_write(dest, lambda fh: fh.write(data))
+    with_retries(lambda: _atomic_write(dest, lambda fh: fh.write(data)), attempts=3,
+                 retryable=is_mount_error, label=f"write:{dest.name}")
     return len(data)
 
 

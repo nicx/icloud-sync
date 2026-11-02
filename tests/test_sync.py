@@ -680,6 +680,100 @@ def test_submit_2fa_sms_fallback():
     check(sess.submit_2fa_code(NoSms(), "222222") is False, "2fa: fehlender SMS-Endpunkt wird abgefangen")
 
 
+def test_mount_flap_retry():
+    """Mount-Aussetzer (SMB): Schreibzugriffe warten auf den Mount und wiederholen, statt zu scheitern."""
+    flaps = []
+    orig = (util._atomic_write, util._mount_ok, util._mount_sleep, util._mount_down_until)
+    util._mount_sleep = flaps.append
+    util._mount_down_until = 0.0
+    try:
+        # Klassifikation
+        check(util.is_mount_error(PermissionError(13, "Permission denied", "/Volumes/macmini_data")),
+              "mount: EACCES auf /Volumes ist Mount-Fehler")
+        check(util.is_mount_error(FileNotFoundError(2, "No such file", "/Volumes/macmini_data/x/Mail")),
+              "mount: ENOENT auf /Volumes ist Mount-Fehler")
+        check(not util.is_mount_error(PermissionError(13, "Permission denied", "/tmp/x")),
+              "mount: gleicher Fehler außerhalb /Volumes ist keiner")
+        check(not util.is_mount_error(ValueError("x")), "mount: fremde Exception ist keiner")
+        check(util.mount_root("/tmp/x") is None and str(util.mount_root("/Volumes/a/b/c")) == "/Volumes/a",
+              "mount: mount_root")
+
+        # Aussetzer, der nach 2 Prüfungen vorbei ist -> Schreiben gelingt beim 2. Versuch
+        zustand = {"calls": 0, "ok_after": 2, "checks": 0}
+        geschrieben = []
+
+        def flaky_write(dest, body):
+            zustand["calls"] += 1
+            if zustand["calls"] == 1:
+                raise PermissionError(13, "Permission denied", "/Volumes/macmini_data")
+            geschrieben.append(str(dest))
+
+        def mount_ok(root):
+            zustand["checks"] += 1
+            return zustand["checks"] > zustand["ok_after"]
+
+        util._atomic_write, util._mount_ok = flaky_write, mount_ok
+        n = util.write_bytes(Path("/Volumes/macmini_data/iCloudSync/X/a.vcf"), b"abc")
+        check(n == 3 and len(geschrieben) == 1 and zustand["calls"] == 2,
+              f"mount: Schreiben nach Aussetzer gelungen (calls={zustand['calls']})")
+        check(flaps == [10.0, 10.0, 5.0], f"mount: 2x Poll + Ruhepause ({flaps})")
+
+        # Mount kommt nicht zurück -> Fehler, danach sofort aufgeben (kein Warten pro Datei)
+        flaps.clear()
+        util._mount_down_until = 0.0
+        util._mount_ok = lambda root: False
+
+        def always_fail(dest, body):
+            raise PermissionError(13, "Permission denied", "/Volumes/macmini_data")
+
+        util._atomic_write = always_fail
+        try:
+            util.write_bytes(Path("/Volumes/macmini_data/iCloudSync/X/b.vcf"), b"x")
+            check(False, "mount: toter Mount muss Fehler werfen")
+        except PermissionError:
+            check(True, "mount: toter Mount wirft nach Wartefenster")
+        check(sum(flaps) >= util.MOUNT_WAIT_MAX, f"mount: ~5 min gewartet ({sum(flaps)} s)")
+        flaps.clear()
+        try:
+            util.write_bytes(Path("/Volumes/macmini_data/iCloudSync/X/c.vcf"), b"x")
+        except PermissionError:
+            pass
+        check(flaps == [], f"mount: Folgeschreibzugriffe geben sofort auf ({flaps})")
+
+        # Fehler außerhalb /Volumes: kein Warten, keine Wiederholung
+        flaps.clear()
+        util._mount_down_until = 0.0
+        zaehler = {"n": 0}
+
+        def local_fail(dest, body):
+            zaehler["n"] += 1
+            raise PermissionError(13, "Permission denied", "/tmp/foo")
+
+        util._atomic_write = local_fail
+        try:
+            util.write_bytes(Path("/tmp/foo/a"), b"x")
+        except PermissionError:
+            pass
+        check(zaehler["n"] == 1 and flaps == [], "mount: lokaler Fehler ohne Retry")
+
+        # with_retries (Streams/Downloads): Mount-Fehler warten, dann erneut
+        flaps.clear()
+        util._mount_down_until = 0.0
+        util._mount_ok = lambda root: True
+        stufe = {"n": 0}
+
+        def download():
+            stufe["n"] += 1
+            if stufe["n"] == 1:
+                raise FileNotFoundError(2, "No such file", "/Volumes/macmini_data/iCloudSync/X")
+            return "ok"
+
+        check(util.with_retries(download, label="dl") == "ok" and stufe["n"] == 2,
+              "mount: with_retries wiederholt Download nach Mount-Fehler")
+    finally:
+        util._atomic_write, util._mount_ok, util._mount_sleep, util._mount_down_until = orig
+
+
 def test_describe_error_cause():
     """pyicloud versteckt den echten Grund in __cause__; das Log muss ihn zeigen."""
     try:
@@ -1314,6 +1408,7 @@ if __name__ == "__main__":
     test_photos_open_retry()
     test_photos_indexing_deferred()
     test_describe_error_cause()
+    test_mount_flap_retry()
     test_submit_2fa_sms_fallback()
     test_contacts()
     test_mail()

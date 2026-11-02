@@ -23,7 +23,7 @@ from ..config.backup import BACKUP_DIRNAME, backup_config_to
 from ..config.paths import logs_dir
 from ..config.settings import load_settings
 from ..config.users import _UNSET, User, UsersStore, UserStatus
-from . import contacts, drive, mail, photos
+from . import contacts, drive, mail, photos, util
 from .contacts import ContactsAuthError
 from .mail import MailAuthError
 
@@ -139,7 +139,8 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
     LOGGER.info("[%s] Sync gestartet", user.apple_id)
 
     # 1) Ziel-Volume gemountet?
-    if not is_mount_available(user.dest_base_path):
+    if not is_mount_available(user.dest_base_path) and not (
+            util.wait_for_mount(user.dest_base_path, max_wait=120.0) and is_mount_available(user.dest_base_path)):
         msg = f"Ziel-Volume nicht gemountet: {user.dest_base_path}"
         LOGGER.warning("[%s] %s", user.apple_id, msg)
         notify.notify("iCloud Sync – Ziel fehlt",

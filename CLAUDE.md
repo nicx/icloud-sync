@@ -350,6 +350,15 @@ ggf. erneutes Setzen der Passwörter.
    `security` ist dauerhaft Ruhe. Siehe „Credentials".
 5. **UNAS-Mount fehlt** – `engine.is_mount_available` prüft vor dem Sync; sonst sauberer
    Abbruch + Notification, kein Crash.
+5c. **Mount-Aussetzer mitten im Lauf** – der SMB-Mount (`/Volumes/macmini_data`) bricht gelegentlich für
+   Sekunden bis Minuten weg (2026-11-01 19:02: familie, 261× `Permission denied`, Mail-Ordner nicht anlegbar,
+   Lauf `error`; bei timo mehrfach mitten im Drive-Lauf). Schreibzugriffe mit EACCES/ENOENT/EIO & Co. auf einen
+   `/Volumes/…`-Pfad (`util.is_mount_error`) gelten als wiederholbar: `util.wait_for_mount` pollt den Mount
+   (echtes Auflisten, alle 10 s, bis 5 min, danach 5 s Ruhepause) und die Operation wird wiederholt
+   (`write_bytes`/`write_empty_file` 3×, Downloads über `with_retries`). Kommt der Mount nicht zurück, geben
+   die übrigen Zugriffe 60 s lang sofort auf (kein Minutenwarten pro Datei). Auch der Start-Check wartet bis
+   2 min. Bewusst **kein** Neulauf des ganzen Dienstes (Drive-Walk bei timo ≈ 34 min). Nicht abgedeckt: das
+   Config-Backup (nur Warnung).
 5b. **Netz nach Reboot noch nicht oben** – Autostart + sofort feuernder Scheduler-Timer würden
    ins tote Netz/DNS laufen (`Request failed to iCloud`, `[Errno 8] nodename…`). Abgefangen
    durch Start-Gnadenfrist (`startup_delay_seconds`) + `engine.is_online`-Check: offline ⇒
