@@ -1263,6 +1263,49 @@ def test_calendars_engine():
     check(any(Path(dest, "Calendars").rglob("Termin_*.ics")), "calendars-engine: Termin gesichert")
 
 
+def test_service_ok_und_veraltet():
+    """Je Dienst wird der letzte fehlerfreie Lauf gemerkt; >48 h alt -> Fehlergrund."""
+    from datetime import timedelta
+    from src.auth import session as sess, keychain
+    dest = tempfile.mkdtemp(prefix="svcok_")
+    keychain.get_mail_password = lambda aid: "app-pw"
+    calendars.requests.Session = lambda: FakeCalDAV([("priv", "P", "", "VEVENT",
+                                                      [("/7/calendars/priv/a.ics", ics("U1", "T"))])])
+    u = User(apple_id="s@example.com", sync_drive=False, sync_photos=False, sync_calendars=True,
+             dest_base_path=dest)
+    check(engine.run_user(u) == UserStatus.OK, "service_ok: Lauf ok")
+    check("calendars" in u.service_ok, f"service_ok: Kalender als fehlerfrei vermerkt ({u.service_ok})")
+    check(User.from_dict(u.to_dict()).service_ok == u.service_ok, "service_ok: Roundtrip")
+
+    now = datetime.now(timezone.utc)
+    check(engine.stale_services(u, now) == [], "service_ok: frisch -> nicht veraltet")
+    check(engine.stale_services(u, now + timedelta(hours=49)) == ["Kalender"], "service_ok: >48 h -> veraltet")
+    u.sync_mail = True
+    check(engine.stale_services(u, now + timedelta(hours=49)) == ["Kalender"],
+          "service_ok: neu aktivierter Dienst ohne Erfolg zählt nicht als veraltet")
+
+    # Veraltet + Lauf mit Fehler -> Grund enthält den Hinweis, Status ERROR
+    u2 = User(apple_id="t@example.com", sync_drive=False, sync_photos=False, sync_calendars=True,
+              dest_base_path=dest)
+    u2.service_ok = {"calendars": (now - timedelta(hours=60)).isoformat()}
+    calendars.requests.Session = lambda: FakeCalDAV([], auth_ok=False)
+    from src.config.users import UsersStore
+    store = UsersStore()
+    store.add(u2)
+    st = engine.run_user(u2, store)
+    u2 = store.get("t@example.com")
+    check(st == UserStatus.ERROR, f"service_ok: Fehlerlauf -> ERROR (war {st})")
+    check(u2.service_ok["calendars"] == (now - timedelta(hours=60)).isoformat(),
+          "service_ok: Fehlerlauf überschreibt den Erfolgszeitpunkt nicht")
+    check("Kalender" in (u2.last_error or "") and "48 h" in (u2.last_error or ""),
+          f"service_ok: veralteter Dienst im Grund ({u2.last_error})")
+    # Web-Dienste werden bei Re-Auth nicht doppelt gemeldet
+    u3 = User(apple_id="w@example.com", sync_drive=True, sync_photos=False, dest_base_path=dest)
+    u3.service_ok = {"drive": (now - timedelta(hours=80)).isoformat()}
+    check(engine.stale_services(u3, now) == ["Drive"], "service_ok: Drive veraltet")
+    check(engine.stale_services(u3, now, skip_web=True) == [], "service_ok: skip_web blendet Web-Dienste aus")
+
+
 def test_needs_web_login():
     """Nur Drive/Photos brauchen den 2FA-pflichtigen Web-Login; Contacts/Mail nicht."""
     only_contacts_mail = User(apple_id="a@example.com", sync_drive=False, sync_photos=False,
@@ -1728,6 +1771,7 @@ if __name__ == "__main__":
     test_notes_engine()
     test_calendars()
     test_calendars_engine()
+    test_service_ok_und_veraltet()
     test_engine_mail_independent_of_web()
     test_engine_mount_missing()
     test_engine_records_last_error()

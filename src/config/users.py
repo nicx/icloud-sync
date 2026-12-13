@@ -51,6 +51,9 @@ class User:
         Wandzeit). Leer = globaler Plan aus den Settings. Sinn: kleine Accounts (Sekunden
         pro Lauf) dürfen häufig laufen, während ein großer Account (Stunde pro Lauf)
         selten bleibt.
+    :param service_ok: je Dienst (``drive``/``photos``/``notes``/``contacts``/``calendars``/``mail``) die
+        Zeit des letzten **fehlerfreien** Laufs — Grundlage für „zuletzt gesichert" im Menü und die
+        Warnung bei veraltetem Dienst.
     :param status: aktueller :class:`UserStatus`.
     :param last_run: ISO-8601-Zeitstempel des letzten erfolgreichen Laufbeginns (oder None).
     """
@@ -69,6 +72,7 @@ class User:
     status: UserStatus = UserStatus.IDLE
     last_run: Optional[str] = None
     last_error: Optional[str] = None  # Klartext-Grund des letzten Fehlers (für Menü/Notification)
+    service_ok: dict = field(default_factory=dict)  # Dienst -> ISO-Zeit des letzten fehlerfreien Laufs
     last_photos_ok: Optional[str] = None  # ISO-Zeit des letzten sauberen Photos-Laufs (Eskalation bei Apple-Indizierung)
 
     def to_dict(self) -> dict:
@@ -99,6 +103,7 @@ class User:
             last_run=raw.get("last_run"),
             last_error=raw.get("last_error"),
             last_photos_ok=raw.get("last_photos_ok"),
+            service_ok=dict(raw.get("service_ok") or {}),
         )
 
 

@@ -185,6 +185,12 @@ Pro User (`User`-Dataclass, persistiert als `users.json` in App Support):
   z. B. mit mir geteilte Ordner auf dem Collaborator-Account. Ausgeschlossenes wird vom
   Spiegel-Prune **lokal entfernt**. Auswahl im Einstellungs-Fenster → Accounts →
   „Drive-Ausschlüsse…" (Live-Ordnerliste + Häkchen).
+- `service_ok` (dict Dienst → ISO-Zeit): letzter **fehlerfreier** Lauf je Dienst (`drive`, `photos`, `notes`,
+  `contacts`, `calendars`, `mail`). Das Menü zeigt es pro Account („Drive: zuletzt fehlerfrei 13.12. 09:32").
+  Ist ein aktivierter Dienst länger als 48 h (`engine.SERVICE_STALE_MAX`) nicht fehlerfrei durchgelaufen, hängt
+  `run_user` „Seit über 48 h nicht erfolgreich gesichert: …" an den Fehlergrund (→ Status `error`, Benachrichtigung,
+  Fehler-E-Mail bei neuem Grund). Neu aktivierte Dienste zählen erst nach dem ersten Erfolg; Web-Dienste werden bei
+  gemeldetem Re-Auth nicht zusätzlich gemeldet.
 - `status`: `idle` / `running` / `ok` / `needs_reauth` / `error`
 - `last_run`: ISO-8601-Zeitstempel (UTC) des letzten erfolgreichen Laufbeginns
 - `last_error`: Klartext-Grund des letzten Fehlers (für Menü/Notification; `None` bei Erfolg)

@@ -88,6 +88,42 @@ def photos_deferred_reason(user: User, now: datetime) -> Optional[str]:
     return None
 
 
+# Ein aktivierter Dienst, der so lange nicht mehr fehlerfrei durchlief, gilt als Problem — auch wenn
+# jeder einzelne Lauf nur „übersprungen/zurückgestellt" meldet. Neu aktivierte Dienste (noch kein
+# Eintrag) zählen erst nach dem ersten Erfolg.
+SERVICE_STALE_MAX = timedelta(hours=48)
+SERVICE_LABELS = {"drive": "Drive", "photos": "Photos", "notes": "Notizen",
+                  "contacts": "Kontakte", "calendars": "Kalender", "mail": "Mail"}
+_WEB_SERVICES = ("drive", "photos", "notes")
+
+
+def enabled_services(user: User) -> list[str]:
+    """Schlüssel der für den Account aktivierten Dienste (feste Reihenfolge)."""
+    flags = {"drive": user.sync_drive, "photos": user.sync_photos, "notes": user.sync_notes,
+             "contacts": user.sync_contacts, "calendars": user.sync_calendars, "mail": user.sync_mail}
+    return [k for k in SERVICE_LABELS if flags[k]]
+
+
+def stale_services(user: User, now: datetime, *, skip_web: bool = False) -> list[str]:
+    """Labels der aktivierten Dienste, deren letzter fehlerfreier Lauf länger als 48 h zurückliegt."""
+    out = []
+    for key in enabled_services(user):
+        if skip_web and key in _WEB_SERVICES:
+            continue
+        raw = (user.service_ok or {}).get(key)
+        if not raw:
+            continue
+        try:
+            ref = datetime.fromisoformat(raw)
+        except ValueError:
+            continue
+        if ref.tzinfo is None:
+            ref = ref.replace(tzinfo=timezone.utc)
+        if now - ref > SERVICE_STALE_MAX:
+            out.append(SERVICE_LABELS[key])
+    return out
+
+
 def needs_web_login(user: User) -> bool:
     """True, wenn der Account den 2FA-pflichtigen Web-Login braucht (Drive/Photos/Notizen).
 
@@ -162,6 +198,12 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
         return _set(UserStatus.IDLE)  # last_run/last_error unverändert, kein _finalize -> keine Mail
 
     reasons: list[str] = []   # gesammelte Klartext-Fehlergründe (-> last_error)
+
+    def _mark_ok(service: str) -> None:
+        if user.service_ok is None:
+            user.service_ok = {}
+        user.service_ok[service] = _now_iso()
+
     web_reauth = False
 
     # 2) Web-API (Drive/Photos) – nur wenn benötigt. Contacts/Mail laufen davon unabhängig.
@@ -192,6 +234,8 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
                             msg = f"Drive: {s.errors} Datei-Fehler{detail}"
                             reasons.append(msg)
                             notify.notify("iCloud Sync – Drive-Fehler", f"{user.apple_id}: {msg}")
+                        else:
+                            _mark_ok("drive")
                     if user.sync_photos:
                         ps = photos.sync_photos(api, user.dest_base_path, user.apple_id,
                                                 _phase_cb("photos"), include_shared=user.sync_shared_photos)
@@ -206,6 +250,7 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
                                 notify.notify("iCloud Sync – Photos-Fehler", f"{user.apple_id}: {msg}")
                         else:
                             user.last_photos_ok = _now_iso()
+                            _mark_ok("photos")
                     if user.sync_notes:
                         ns = notes.sync_notes(api, user.dest_base_path, user.apple_id,
                                               _phase_cb("notes"))
@@ -213,6 +258,8 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
                             msg = f"Notizen: {ns.errors} Fehler"
                             reasons.append(msg)
                             notify.notify("iCloud Sync – Notizen-Fehler", f"{user.apple_id}: {msg}")
+                        else:
+                            _mark_ok("notes")
                 except Exception as exc:  # noqa: BLE001 - harter, unerwarteter Fehler
                     LOGGER.exception("Drive/Photos-Sync für %s abgebrochen", user.apple_id)
                     reasons.append(f"Drive/Photos-Sync abgebrochen: {exc}")
@@ -236,6 +283,8 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
                     msg = f"Contacts: {cs.errors} Fehler"
                     reasons.append(msg)
                     notify.notify("iCloud Sync – Contacts-Fehler", f"{user.apple_id}: {msg}")
+                else:
+                    _mark_ok("contacts")
             except ContactsAuthError as exc:
                 msg = "Contacts-Login abgelehnt (App-Passwort prüfen/neu erzeugen)"
                 LOGGER.error("[%s] %s: %s", user.apple_id, msg, exc)
@@ -262,6 +311,8 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
                     msg = f"Kalender: {cl.errors} Fehler"
                     reasons.append(msg)
                     notify.notify("iCloud Sync – Kalender-Fehler", f"{user.apple_id}: {msg}")
+                else:
+                    _mark_ok("calendars")
             except CalendarAuthError as exc:
                 msg = "Kalender-Login abgelehnt (App-Passwort prüfen/neu erzeugen)"
                 LOGGER.error("[%s] %s: %s", user.apple_id, msg, exc)
@@ -285,6 +336,8 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
                 ms = mail.sync_mail(user.apple_id, app_pw, user.dest_base_path, _phase_cb("mail"))
                 if ms.errors > 0:
                     reasons.append(f"Mail: {ms.errors} Fehler")
+                else:
+                    _mark_ok("mail")
             except MailAuthError as exc:
                 msg = "Mail-Login abgelehnt (App-Passwort prüfen/neu erzeugen)"
                 LOGGER.error("[%s] %s: %s", user.apple_id, msg, exc)
@@ -293,6 +346,12 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
             except Exception as exc:  # noqa: BLE001
                 LOGGER.exception("Mail-Sync für %s abgebrochen", user.apple_id)
                 reasons.append(f"Mail-Sync abgebrochen: {exc}")
+
+    # Veralteter Dienst (länger als 48 h nicht fehlerfrei)? Web-Dienste nicht mitzählen, solange
+    # ohnehin Re-Auth gemeldet wird.
+    stale = stale_services(user, datetime.now(timezone.utc), skip_web=web_reauth)
+    if stale:
+        reasons.append("Seit über 48 h nicht erfolgreich gesichert: " + ", ".join(stale))
 
     # Status-Priorität: harte Fehler > Re-Auth > OK. last_run + last_error am Ende setzen.
     if reasons:

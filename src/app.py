@@ -278,6 +278,14 @@ class SyncApp:
         if user.status in (UserStatus.ERROR, UserStatus.NEEDS_REAUTH) and user.last_error:
             reason = user.last_error if len(user.last_error) <= 80 else user.last_error[:77] + "…"
             children.append(MenuEntry(f"⚠️ Letzter Fehler: {reason}"))
+        # „Zuletzt erfolgreich" je aktivem Dienst (Zeit des letzten fehlerfreien Laufs).
+        svc = engine.enabled_services(user)
+        if svc:
+            children.append(SEPARATOR)
+            for key in svc:
+                iso = (user.service_ok or {}).get(key)
+                text = f"zuletzt fehlerfrei {self._fmt_last_run(iso)}" if iso else "noch kein fehlerfreier Lauf"
+                children.append(MenuEntry(f"{engine.SERVICE_LABELS[key]}: {text}"))
         return MenuEntry(f"{symbol} {user.apple_id}{last}", children=children,
                          key=user.apple_id)
 
