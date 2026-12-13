@@ -250,6 +250,16 @@ Bibliothek öffnen wird 5× ab 20 s wiederholt (≈5 min). Hilft das nicht, gilt
 **zurückgestellt** (`PhotoStats.deferred`): kein Fehler, kein Prune, keine Fehler-Mail. Eskalation zu
 `error` erst, wenn `user.last_photos_ok` älter als 24 h ist (`engine.photos_deferred_reason`; die Uhr
 startet beim ersten Aufschub, jeder saubere Photos-Lauf setzt sie neu). Andere Ursachen bleiben Fehler.
+**Private Indizierung blockiert die geteilte Mediathek NICHT mehr** (2026-12-13): pyicloud wirft schon beim
+Aufbau von `api.photos`, wenn die *private* Bibliothek `RUNNING` ist, und machte damit den ganzen Dienst
+unbenutzbar — obwohl die geteilte Mediathek (eigener Indexstatus, `FINISHED`) lesbar war. Bei timo (private
+Bibliothek leer, alles in der geteilten) blieb die Indizierung ≥ 4 Tage `RUNNING` → die ~35.600 geteilten Fotos
+wurden seit 2026-12-09 nicht gesichert. Abhilfe: `auth/session.install_photos_tolerance()` (beim Import) lässt
+die Prüfung für `scope == "private"` durch und merkt die Originalprüfung als `_ensure_indexing_ready_strict`;
+`photos._private_all()` prüft die private Bibliothek vor dem Lesen **streng** nach (→ Retry/Zurückstellen wie
+gehabt, `Photos/` wird dann nie gepruned). Die geteilte Mediathek läuft danach unabhängig. Ist die private
+Bibliothek zurückgestellt, aber die geteilte (`include_shared`) vollständig gesichert, gilt der Lauf **nicht** als
+zurückgestellt (keine 24-h-Eskalation wegen einer dauerhaft indizierenden, leeren privaten Bibliothek).
 
 **Geteilte Mediathek** (optional, `user.sync_shared_photos`): die iCloud Shared Photo Library
 liegt in **separaten** Zonen (`SharedSync-…`, `scope="shared-library"`) und ist **nicht** in

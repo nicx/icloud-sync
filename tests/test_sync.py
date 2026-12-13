@@ -463,6 +463,102 @@ def test_photos_shared_library():
     check(len([f for f in listdir(priv_dir) if f.endswith(".JPG")]) == 1, "shared Prune: privat unberührt")
 
 
+def test_photos_private_indexing_shared_ok():
+    """Private Bibliothek indiziert noch, geteilte ist fertig: geteilte wird gesichert, Photos/ bleibt."""
+    class _Root:
+        def _ensure_indexing_ready_strict(self):
+            raise RuntimeError("iCloud Photo Library not finished indexing. Please try again.")
+
+    class PrivIdxLib(FakePhotosLib):
+        _root_library = _Root()
+
+    p = FakePhotoAsset("PRIV1", "PRIV.JPG", content=b"priv")
+    s1 = FakePhotoAsset("SH1", "A.JPG", content=b"sh1")
+    s2 = FakePhotoAsset("SH2", "B.JPG", content=b"sh2")
+    url_map = {}
+    for a in (p, s1, s2):
+        url_map.update(a._content)
+
+    def api_mit(shared):
+        api = FakeApi(photos_assets=[p], url_map=url_map, shared_assets=shared)
+        api.photos = PrivIdxLib([p], shared_assets=shared)
+        return api
+
+    echt = photos._sleep
+    photos._sleep = lambda d: None
+    try:
+        dest = tempfile.mkdtemp(prefix="prividx_")
+        keep = os.path.join(dest, "Photos", "2023", "07", "bleibt.jpg")
+        os.makedirs(os.path.dirname(keep))
+        with open(keep, "wb") as fh:
+            fh.write(b"x")
+        st = photos.sync_photos(api_mit([s1, s2]), dest, "x@example.com", include_shared=True)
+        shared_dir = os.path.join(dest, "SharedPhotos", "2023", "07")
+        check(len([f for f in listdir(shared_dir) if f.endswith(".JPG")]) == 2,
+              "photos-prividx: geteilte Mediathek trotz indizierender privater gesichert")
+        check(st.deferred is False and st.errors == 0,
+              f"photos-prividx: kein Problem, wenn die geteilte gesichert ist (deferred={st.deferred})")
+        check(os.path.exists(keep) and st.deleted == 0, "photos-prividx: Photos/ nicht angefasst")
+
+        # Ohne geteilte Sicherung bleibt es „zurückgestellt" (Eskalation nach 24 h)
+        st2 = photos.sync_photos(api_mit(None), tempfile.mkdtemp(prefix="prividx2_"), "x@example.com",
+                                 include_shared=False)
+        check(st2.deferred is True and st2.errors == 0, "photos-prividx: ohne geteilte -> zurückgestellt")
+
+        # Geteilte Mediathek fehlt/unlesbar -> ebenfalls zurückgestellt (kein falscher Erfolg)
+        st3 = photos.sync_photos(api_mit(None), tempfile.mkdtemp(prefix="prividx3_"), "x@example.com",
+                                 include_shared=True)
+        check(st3.deferred is True, "photos-prividx: geteilte nicht vorhanden -> zurückgestellt")
+    finally:
+        photos._sleep = echt
+
+
+def test_photos_tolerance_install():
+    """Die pyicloud-Toleranz lässt nur die PRIVATE Bibliothek bei „RUNNING" durch; geteilte bleiben streng."""
+    from src.auth import session as sess
+    from pyicloud.services.photos_cloudkit import service as pk
+    from pyicloud.exceptions import PyiCloudServiceNotActivatedException
+
+    check(sess.install_photos_tolerance() is True and getattr(pk.PhotoLibrary, "_icloud_sync_patched", False),
+          "photos-tolerance: installiert und idempotent")
+    check(pk.PhotoLibrary._ensure_indexing_ready is not pk.PhotoLibrary._ensure_indexing_ready_strict,
+          "photos-tolerance: Methode ersetzt, Original als _strict erhalten")
+
+    class _Resp:
+        def json(self):
+            return {"records": [{"fields": {"state": {"value": "RUNNING"}}}]}
+
+    class _Session:
+        def post(self, **kw):
+            return _Resp()
+
+    class _Svc:
+        session = _Session()
+
+    def lib(scope):
+        l = pk.PhotoLibrary.__new__(pk.PhotoLibrary)
+        l._client, l.service, l.zone_id, l.url, l.scope = None, _Svc(), {}, "x", scope
+        l._indexing_state = None
+        return l
+
+    private = lib("private")
+    try:
+        private._ensure_indexing_ready()
+        check(private._indexing_state == "RUNNING", "photos-tolerance: private Bibliothek RUNNING wird toleriert")
+    except PyiCloudServiceNotActivatedException:
+        check(False, "photos-tolerance: private Bibliothek darf nicht werfen")
+    try:
+        lib("private")._ensure_indexing_ready_strict()
+        check(False, "photos-tolerance: strikte Prüfung muss bei RUNNING werfen")
+    except PyiCloudServiceNotActivatedException:
+        check(True, "photos-tolerance: strikte Prüfung wirft weiterhin")
+    try:
+        lib("shared-library")._ensure_indexing_ready()
+        check(False, "photos-tolerance: geteilte Bibliothek muss bei RUNNING werfen")
+    except PyiCloudServiceNotActivatedException:
+        check(True, "photos-tolerance: geteilte Bibliothek bleibt streng")
+
+
 def test_photos_shared_resilience():
     """Fehler/Leere bei der geteilten Mediathek dürfen weder den privaten Sync kippen noch löschen."""
     dest = tempfile.mkdtemp(prefix="sharedres_")
@@ -1919,6 +2015,8 @@ if __name__ == "__main__":
     test_drive_excludes_nested()
     test_photos()
     test_photos_shared_library()
+    test_photos_private_indexing_shared_ok()
+    test_photos_tolerance_install()
     test_photos_shared_resilience()
     test_photos_open_retry()
     test_photos_indexing_deferred()

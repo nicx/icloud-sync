@@ -96,6 +96,22 @@ def _with_open_retries(func, apple_id: str, what: str):
                              retryable=_photos_unavailable)
 
 
+def _private_all(api):
+    """``api.photos.all`` der privaten Mediathek — mit gezielter Indexing-Prüfung vorab.
+
+    ``auth.session.install_photos_tolerance`` lässt das Öffnen des Dienstes auch dann gelingen,
+    wenn die private Bibliothek noch indiziert wird (damit die geteilte Mediathek erreichbar
+    bleibt). Hier wird der Status der privaten Bibliothek erneut **streng** geprüft: ist sie noch
+    nicht ``FINISHED``, fliegt "not finished indexing" und der übliche Retry/Zurückstellen-Pfad greift.
+    """
+    service = api.photos
+    root = getattr(service, "_root_library", None)
+    strict = getattr(root, "_ensure_indexing_ready_strict", None)
+    if callable(strict):
+        strict()
+    return service.all
+
+
 def sync_photos(api, dest_base_path: str, apple_id: str, progress_cb=None,
                 include_shared: bool = False) -> PhotoStats:
     """Spiegelt iCloud Photos nach ``dest_base_path/Photos`` (dateibasiert).
@@ -110,15 +126,30 @@ def sync_photos(api, dest_base_path: str, apple_id: str, progress_cb=None,
     base = Path(dest_base_path)
 
     # 1) Persönliche/private Mediathek -> Photos/
-    _sync_into(api, base / "Photos", [lambda: api.photos.all], apple_id, stats, progress_cb, "Photos")
+    _sync_into(api, base / "Photos", [lambda: _private_all(api)], apple_id, stats, progress_cb, "Photos")
+    private_deferred, stats.deferred = stats.deferred, False
 
-    # 2) Geteilte Mediathek (optional) -> SharedPhotos/ (eigener Prune-Scope)
+    # 2) Geteilte Mediathek (optional) -> SharedPhotos/ (eigener Prune-Scope). Sie hat einen
+    #    eigenen Indexstatus und ist auch lesbar, wenn die private Bibliothek noch indiziert wird.
+    shared_ok = False
     if include_shared:
         sources = _shared_album_sources(api, apple_id)
         if sources:
+            errors_before = stats.errors
             _sync_into(api, base / "SharedPhotos", sources, apple_id, stats, progress_cb, "SharedPhotos")
+            shared_ok = stats.errors == errors_before and not stats.deferred
         else:
             LOGGER.info("[%s] Keine geteilte Mediathek gefunden (oder nicht lesbar).", apple_id)
+
+    # Private Bibliothek zurückgestellt: nur dann kein „zurückgestellt"-Lauf, wenn die geteilte
+    # Mediathek vollständig gesichert wurde (sonst würde eine dauerhaft indizierende, leere private
+    # Bibliothek jeden Lauf als Problem eskalieren). Photos/ wird in jedem Fall nicht gepruned.
+    if private_deferred:
+        if shared_ok:
+            LOGGER.info("[%s] Private Bibliothek noch in Indizierung — geteilte Mediathek ist gesichert.",
+                        apple_id)
+        else:
+            stats.deferred = True
 
     LOGGER.info("[%s] %s", apple_id, stats.summary())
     return stats

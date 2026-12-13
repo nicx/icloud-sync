@@ -56,6 +56,52 @@ class LoginResult:
         return self.api is not None and not self.needs_2fa and self.error is None
 
 
+def install_photos_tolerance() -> bool:
+    """Lässt das **private** Photos-Library-Indexing (``RUNNING``) das Öffnen des Dienstes nicht mehr kippen.
+
+    pyicloud wirft beim Aufbau von ``api.photos`` ``PyiCloudServiceNotActivatedException`` ("not
+    finished indexing"), sobald die *private* Bibliothek noch indiziert wird — und macht damit den
+    **ganzen** Photos-Dienst unbenutzbar, obwohl die geteilte Mediathek (eigene Zone, eigener
+    Indexstatus) längst ``FINISHED`` und lesbar ist. Beobachtet bei timo ab 2026-12-09: private
+    Bibliothek leer (alles liegt in der geteilten Mediathek) und seit Tagen ``RUNNING`` → die
+    ~35.600 Fotos der geteilten Mediathek wurden nicht mehr gesichert.
+
+    Die Toleranz gilt **nur** für ``scope == "private"``; geteilte Bibliotheken bleiben streng.
+    Die Originalprüfung bleibt als ``_ensure_indexing_ready_strict`` erhalten (der Photos-Sync
+    nutzt sie, um die private Bibliothek vor dem Lesen gezielt nachzuprüfen). Idempotent, bei
+    API-Drift wirkungslos (``False``) statt kaputt.
+    """
+    try:
+        from pyicloud.exceptions import PyiCloudServiceNotActivatedException
+        from pyicloud.services.photos_cloudkit import service as photos_service
+
+        cls = photos_service.PhotoLibrary
+        if getattr(cls, "_icloud_sync_patched", False):
+            return True
+        original = cls._ensure_indexing_ready
+
+        def tolerant(self) -> None:
+            try:
+                original(self)
+            except PyiCloudServiceNotActivatedException:
+                if getattr(self, "scope", None) != "private":
+                    raise
+                LOGGER.warning("Photos: private Bibliothek wird von Apple noch indiziert (Status %s) — "
+                               "Dienst bleibt für geteilte Mediathek nutzbar.",
+                               getattr(self, "_indexing_state", None))
+
+        cls._ensure_indexing_ready = tolerant
+        cls._ensure_indexing_ready_strict = original
+        cls._icloud_sync_patched = True
+        return True
+    except Exception as exc:  # noqa: BLE001 - API-Drift darf den Import nicht kippen
+        LOGGER.warning("Photos-Indexing-Toleranz nicht installiert: %s", exc)
+        return False
+
+
+install_photos_tolerance()
+
+
 def build_service(apple_id: str, password: str) -> PyiCloudService:
     """Erzeugt eine ``PyiCloudService``-Instanz mit Pro-User-Cookie-Verzeichnis.
 
