@@ -541,26 +541,27 @@ class PreferencesWindowController(NSObject):
     def _edit_account(self, existing: Optional[User]) -> None:
         editing = existing is not None
         win = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
-            NSMakeRect(0, 0, 460, 340), NSWindowStyleMaskTitled | NSWindowStyleMaskClosable,
+            NSMakeRect(0, 0, 460, 380), NSWindowStyleMaskTitled | NSWindowStyleMaskClosable,
             NSBackingStoreBuffered, False)
         win.setTitle_("Account bearbeiten" if editing else "Account hinzufügen")
         cv = win.contentView()
 
-        cv.addSubview_(_label("Apple-ID:", 20, 296, 90))
-        apple = _field(115, 294, 320, existing.apple_id if editing else "")
+        cv.addSubview_(_label("Apple-ID:", 20, 336, 90))
+        apple = _field(115, 334, 320, existing.apple_id if editing else "")
         apple.setEnabled_(not editing)
         cv.addSubview_(apple)
 
-        cv.addSubview_(_label("Dienste:", 20, 262, 90))
+        cv.addSubview_(_label("Dienste:", 20, 302, 90))
         cbs = {}
         specs = [("drive", "iCloud Drive", existing.sync_drive if editing else True),
                  ("photos", "iCloud Photos", existing.sync_photos if editing else True),
                  ("shared", "Geteilte Mediathek", existing.sync_shared_photos if editing else False),
                  ("notes", "iCloud Notizen", existing.sync_notes if editing else False),
+                 ("reminders", "iCloud Erinnerungen", existing.sync_reminders if editing else False),
                  ("contacts", "Kontakte", existing.sync_contacts if editing else False),
                  ("calendars", "Kalender (app-spez. Passwort)", existing.sync_calendars if editing else False),
                  ("mail", "Mail (app-spez. Passwort)", existing.sync_mail if editing else False)]
-        y = 262
+        y = 302
         for key, title, on in specs:
             cb = _checkbox(title, 115, y, 300)
             cb.setState_(1 if on else 0)
@@ -625,7 +626,8 @@ class PreferencesWindowController(NSObject):
         ss, sc, sm = cbs["shared"].state() == 1, cbs["contacts"].state() == 1, cbs["mail"].state() == 1
         sn = cbs["notes"].state() == 1
         scal = cbs["calendars"].state() == 1
-        if not (sd or sp or sn or sc or scal or sm):
+        srem = cbs["reminders"].state() == 1
+        if not (sd or sp or sn or srem or sc or scal or sm):
             ui_appkit.alert("Nichts gewählt", "Mindestens einen Dienst auswählen.", "warning")
             return
 
@@ -634,10 +636,11 @@ class PreferencesWindowController(NSObject):
         user.sync_shared_photos = ss and sp
         user.sync_contacts, user.sync_mail, user.sync_notes = sc, sm, sn
         user.sync_calendars = scal
+        user.sync_reminders = srem
         user.dest_base_path = box["dest"]
 
         # Web-Login nur bei neuem Account oder wenn noch kein Passwort hinterlegt ist.
-        if (sd or sp or sn or sc) and not self.facade.get_web_password(apple_id):
+        if (sd or sp or sn or srem or sc) and not self.facade.get_web_password(apple_id):
             pw = ui_appkit.ask_text("Apple-ID-Passwort",
                                     "Nur im macOS-Keychain (für Drive/Photos/Notizen/Kontakte).", secure=True)
             if not pw:

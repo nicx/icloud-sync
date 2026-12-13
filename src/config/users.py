@@ -42,6 +42,7 @@ class User:
         Default aus — pro geteilter Bibliothek sollte nur EIN Account sichern).
     :param sync_contacts: iCloud Contacts sichern (vCard + Roh-JSON)? Default aus.
     :param sync_calendars: iCloud Kalender (CalDAV, app-spezifisches Passwort) sichern? Default aus.
+    :param sync_reminders: iCloud Erinnerungen sichern (JSON + ICS je Liste, Web-API)? Default aus.
     :param sync_notes: iCloud Notizen sichern (HTML + Anhänge, Web-API)? Default aus.
     :param sync_mail: iCloud Mail (IMAP) sichern? Default aus (braucht app-spezifisches Passwort).
     :param dest_base_path: Ziel-Basispfad auf dem (gemounteten) Volume.
@@ -51,7 +52,7 @@ class User:
         Wandzeit). Leer = globaler Plan aus den Settings. Sinn: kleine Accounts (Sekunden
         pro Lauf) dürfen häufig laufen, während ein großer Account (Stunde pro Lauf)
         selten bleibt.
-    :param service_ok: je Dienst (``drive``/``photos``/``notes``/``contacts``/``calendars``/``mail``) die
+    :param service_ok: je Dienst (``drive``/``photos``/``notes``/``reminders``/``contacts``/``calendars``/``mail``) die
         Zeit des letzten **fehlerfreien** Laufs — Grundlage für „zuletzt gesichert" im Menü und die
         Warnung bei veraltetem Dienst.
     :param status: aktueller :class:`UserStatus`.
@@ -65,6 +66,7 @@ class User:
     sync_contacts: bool = False       # iCloud Contacts (vCard + Roh-JSON)
     sync_mail: bool = False
     sync_calendars: bool = False      # iCloud Kalender (CalDAV)
+    sync_reminders: bool = False      # iCloud Erinnerungen (Web-API)
     sync_notes: bool = False          # iCloud Notizen (HTML-Export, Web-Session)
     dest_base_path: str = ""
     drive_excludes: list = field(default_factory=list)  # Drive-Ordner (rel. Pfade), die NICHT gesichert werden
@@ -95,6 +97,7 @@ class User:
             sync_contacts=bool(raw.get("sync_contacts", False)),
             sync_mail=bool(raw.get("sync_mail", False)),
             sync_notes=bool(raw.get("sync_notes", False)),
+            sync_reminders=bool(raw.get("sync_reminders", False)),
             sync_calendars=bool(raw.get("sync_calendars", False)),
             dest_base_path=raw.get("dest_base_path", ""),
             drive_excludes=list(raw.get("drive_excludes") or []),

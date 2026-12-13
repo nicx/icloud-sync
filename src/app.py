@@ -44,6 +44,7 @@ def user_services_summary(user: User) -> str:
     return ", ".join(s for s, on in (("Drive", user.sync_drive), ("Photos", user.sync_photos),
                                      ("+Geteilt", user.sync_shared_photos),
                                      ("Notizen", user.sync_notes),
+                                     ("Erinnerungen", user.sync_reminders),
                                      ("Kontakte", user.sync_contacts),
                                      ("Kalender", user.sync_calendars),
                                      ("Mail", user.sync_mail)) if on) or "—"
@@ -441,6 +442,9 @@ class SyncApp:
         ph = p.get("photos")
         if ph:
             parts.append(f"Photos {ph.get('downloaded', 0)}↓ / {ph.get('seen', 0)} gepr.")
+        rm = p.get("reminders")
+        if rm:
+            parts.append(f"Erinnerungen {rm.get('downloaded', 0)}↓")
         nt = p.get("notes")
         if nt:
             parts.append(f"Notizen {nt.get('downloaded', 0)}↓")

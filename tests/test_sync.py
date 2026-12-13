@@ -20,7 +20,7 @@ import sys
 sys.path.insert(0, os.getcwd())
 
 from pathlib import Path  # noqa: E402
-from src.sync import drive, photos, mail, contacts, calendars, notes, engine, util  # noqa: E402
+from src.sync import drive, photos, mail, contacts, calendars, notes, reminders, engine, util  # noqa: E402
 from src.config.users import User, UserStatus  # noqa: E402
 
 # Tests laufen ohne Netz: Erreichbarkeitsprüfung global auf "online" setzen, damit run_user
@@ -1306,6 +1306,148 @@ def test_service_ok_und_veraltet():
     check(engine.stale_services(u3, now, skip_web=True) == [], "service_ok: skip_web blendet Web-Dienste aus")
 
 
+# --- Erinnerungen --------------------------------------------------------------
+
+class FakeRem:
+    def __init__(self, rid, title, completed=False, desc="", deleted=False, all_day=False):
+        self.id, self.title, self.completed, self.desc = rid, title, completed, desc
+        self.deleted, self.all_day = deleted, all_day
+        self.due_date = datetime(2026, 12, 24, 9, 0, tzinfo=timezone.utc)
+        self.completed_date = datetime(2026, 12, 1, tzinfo=timezone.utc) if completed else None
+        self.start_date = None
+        self.priority = 5
+        self.parent_reminder_id = None
+        self.created = self.modified = datetime(2026, 11, 1, tzinfo=timezone.utc)
+
+    def model_dump(self, mode="json"):
+        return {"id": self.id, "title": self.title, "completed": self.completed, "desc": self.desc}
+
+
+class FakeRemResult:
+    def __init__(self, items):
+        self.reminders = items
+
+    def model_dump(self, mode="json"):
+        return {"reminders": [r.model_dump() for r in self.reminders], "alarms": {}}
+
+
+class FakeRemList:
+    def __init__(self, lid, title):
+        self.id, self.title, self.color = lid, title, None
+
+
+class RemindersApiError(Exception):
+    def __init__(self, msg, payload=None):
+        super().__init__(msg)
+        self.payload = payload
+
+
+class FakeRemindersService:
+    def __init__(self, data, fail=(), lists_error=None):
+        self.data, self.fail, self.lists_error = data, set(fail), lists_error  # data: {lid: (titel, [FakeRem])}
+
+    def lists(self):
+        if self.lists_error:
+            raise self.lists_error
+        return iter([FakeRemList(lid, t) for lid, (t, _i) in self.data.items()])
+
+    def list_reminders(self, lid, include_completed=False, results_limit=200):
+        if lid in self.fail:
+            raise RuntimeError("kaputt")
+        return FakeRemResult(self.data[lid][1])
+
+
+class FakeRemApi:
+    def __init__(self, svc):
+        self.reminders = svc
+
+
+def test_reminders():
+    dest = tempfile.mkdtemp(prefix="rem_")
+    root = Path(dest) / "Reminders"
+
+    def alle():
+        return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()) if root.exists() else []
+
+    a = FakeRem("R1", "Milch, Eier; Brot", desc="2 Liter\nbio")
+    b = FakeRem("R2", "Erledigt", completed=True)
+    c = FakeRem("R3", "Geloescht", deleted=True)
+    data = {"L1": ("Einkauf", [a, b, c]), "L2": ("Arbeit/Büro", [FakeRem("R4", "Mail")])}
+    svc = FakeRemindersService(data)
+    st = reminders.sync_reminders(FakeRemApi(svc), dest, "x@example.com")
+    check(st.lists == 2 and st.reminders == 3 and st.written == 4 and st.errors == 0,
+          f"reminders: 2 Listen, 3 Erinnerungen (gelöschte ausgenommen) ({st.summary()})")
+    files = alle()
+    check(any(f.startswith("Einkauf_") and f.endswith("Erinnerungen.json") for f in files)
+          and any(f.startswith("Arbeit_Büro_") and f.endswith("Erinnerungen.ics") for f in files),
+          f"reminders: Ordner je Liste mit JSON+ICS ({files})")
+    ics_txt = (root / [f for f in files if f.startswith("Einkauf_") and f.endswith(".ics")][0]).read_text()
+    check(ics_txt.count("BEGIN:VTODO") == 2 and "STATUS:COMPLETED" in ics_txt
+          and "SUMMARY:Milch\\, Eier\\; Brot" in ics_txt and "DESCRIPTION:2 Liter\\nbio" in ics_txt,
+          "reminders: VTODO mit Escaping, Status und Notiz")
+    check("Geloescht" not in ics_txt, "reminders: gelöschte Erinnerung nicht im ICS")
+
+    st2 = reminders.sync_reminders(FakeRemApi(svc), dest, "x@example.com")
+    check(st2.written == 0 and st2.skipped == 4 and st2.deleted == 0, f"reminders: 2. Lauf unverändert ({st2.summary()})")
+
+    a.title = "Milch neu"
+    st3 = reminders.sync_reminders(FakeRemApi(svc), dest, "x@example.com")
+    check(st3.written == 2, f"reminders: Änderung schreibt JSON+ICS der Liste neu ({st3.summary()})")
+
+    # Fehler bei einer Liste -> Kopie bleibt, kein Prune
+    del data["L2"]
+    svc.fail = {"L1"}
+    n = len(alle())
+    st4 = reminders.sync_reminders(FakeRemApi(svc), dest, "x@example.com")
+    check(st4.errors == 1 and st4.deleted == 0 and len(alle()) == n,
+          f"reminders Guard: Listenfehler -> nichts gelöscht ({st4.summary()})")
+    svc.fail = set()
+
+    # Plötzlich leere Liste -> Kopie bleibt
+    data["L1"] = ("Einkauf", [])
+    st5 = reminders.sync_reminders(FakeRemApi(svc), dest, "x@example.com")
+    check(any(f.startswith("Einkauf_") and f.endswith(".json") for f in alle())
+          and not any("Arbeit" in f for f in alle()) and st5.deleted == 2,
+          f"reminders Guard: plötzlich leere Liste bleibt, serverseitig entfernte Liste geht ({st5.summary()})")
+
+    # Liste wieder gefüllt -> unverändert weitergeführt
+    data["L1"] = ("Einkauf", [a])
+    st6 = reminders.sync_reminders(FakeRemApi(svc), dest, "x@example.com")
+    check(st6.errors == 0 and st6.deleted == 0 and any("Einkauf_" in f for f in alle()),
+          f"reminders: gefüllte Liste wird normal gesichert ({st6.summary()})")
+
+    # Listing-Fehler -> Fehler, nichts gelöscht
+    svc.lists_error = RuntimeError("Apple down")
+    st7 = reminders.sync_reminders(FakeRemApi(svc), dest, "x@example.com")
+    check(st7.errors == 1 and st7.deleted == 0, "reminders Guard: Listing-Fehler löscht nichts")
+
+    # Account ohne Erinnerungen (ZONE_NOT_FOUND) -> kein Fehler, nichts gelöscht
+    svc.lists_error = RemindersApiError("Changes response validation failed",
+                                        payload={"zones": [{"serverErrorCode": "ZONE_NOT_FOUND"}]})
+    before = alle()
+    st8 = reminders.sync_reminders(FakeRemApi(svc), dest, "x@example.com")
+    check(st8.errors == 0 and st8.no_zone and alle() == before,
+          f"reminders: ZONE_NOT_FOUND ist kein Fehler und löscht nichts ({st8.summary()})")
+
+
+def test_reminders_engine():
+    u = User(apple_id="r@example.com", sync_drive=False, sync_photos=False, sync_reminders=True)
+    check(engine.needs_web_login(u) is True, "reminders: braucht Web-Login")
+    check(User.from_dict(u.to_dict()).sync_reminders is True
+          and User.from_dict({"apple_id": "o@example.com"}).sync_reminders is False,
+          "reminders: sync_reminders überlebt Roundtrip, Default aus")
+    dest = tempfile.mkdtemp(prefix="rem_engine_")
+    u.dest_base_path = dest
+    from src.auth import session as sess, keychain
+    keychain.get_password = lambda aid: "secret"
+    svc = FakeRemindersService({"L1": ("Liste", [FakeRem("R1", "Eins")])})
+    sess.login = lambda aid, pw: sess.LoginResult(api=FakeRemApi(svc))
+    events = []
+    status = engine.run_user(u, progress_cb=lambda aid, ph, c: events.append(ph))
+    check(status == UserStatus.OK, f"reminders-engine: OK (war {status})")
+    check("reminders" in events and "reminders" in u.service_ok, "reminders-engine: Phase + service_ok")
+
+
 def test_needs_web_login():
     """Nur Drive/Photos brauchen den 2FA-pflichtigen Web-Login; Contacts/Mail nicht."""
     only_contacts_mail = User(apple_id="a@example.com", sync_drive=False, sync_photos=False,
@@ -1772,6 +1914,8 @@ if __name__ == "__main__":
     test_calendars()
     test_calendars_engine()
     test_service_ok_und_veraltet()
+    test_reminders()
+    test_reminders_engine()
     test_engine_mail_independent_of_web()
     test_engine_mount_missing()
     test_engine_records_last_error()

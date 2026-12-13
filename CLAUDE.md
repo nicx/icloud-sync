@@ -20,6 +20,7 @@ mehrerer Accounts:
 - **iCloud Mail** (IMAP, rohe `.eml` je Ordner)
 - **iCloud Contacts** (Apples Original-vCard `.vcf` je Kontakt, per CardDAV)
 - **iCloud Kalender** (Original-`.ics` je Termin, per CalDAV)
+- **iCloud Erinnerungen** (JSON + ICS je Liste, Web-API)
 - **iCloud Notizen** (HTML-Export je Notiz inkl. Anhänge, optional pro Account)
 
 Ziel-Speicher: **UNAS Pro** (gemountetes Netzlaufwerk, Pfad pro User konfigurierbar).
@@ -150,6 +151,7 @@ icloud-sync/
       mail.py              # iCloud Mail – IMAP-Datei-Spiegel (.eml)
       contacts.py          # iCloud Contacts – vCard je Kontakt (CardDAV)
       calendars.py         # iCloud Kalender – .ics je Termin (CalDAV)
+      reminders.py         # iCloud Erinnerungen – JSON + ICS je Liste (Web-API, pyicloud)
       notes.py             # iCloud Notizen – HTML-Export je Notiz (Web-API, pyicloud)
       util.py              # geteilte Helfer: Pfad-Hygiene, Retry/Backoff, Streaming, prune
   build/
@@ -165,6 +167,7 @@ Pro User (`User`-Dataclass, persistiert als `users.json` in App Support):
 
 - `apple_id` (E-Mail) — eindeutiger Schlüssel
 - `sync_calendars` (Default **aus**): iCloud Kalender nach `Calendars/` (CalDAV, app-spezifisches Passwort)
+- `sync_reminders` (Default **aus**): iCloud Erinnerungen nach `Reminders/` (Web-Session, siehe unten)
 - `sync_notes` (Default **aus**): iCloud Notizen nach `Notes/` sichern (Web-Session, siehe unten)
 - `sync_drive`, `sync_photos` (Default an), `sync_contacts` (Default **aus** — CardDAV,
   braucht wie Mail ein app-spezifisches Passwort), `sync_mail` (Default **aus** — IMAP,
@@ -297,6 +300,16 @@ mit 2167/2247/2563 Terminen tauchten bei vier Accounts auf). Setzt voraus, dass 
 die Web-API bei timo 157 liefert); vorhandene VTODO-Sammlungen werden mitgesichert, sind aber kein
 Erinnerungen-Backup. **Guards:** Fehler bei einem Kalender ⇒ kein Prune (Kopie bleibt); ein plötzlich leerer
 Kalender mit lokalen Terminen ⇒ Kopie bleibt (API-Aussetzer-Schutz).
+
+**Erinnerungen** (`sync/reminders.py`, optional `user.sync_reminders`): pyicloud-`api.reminders` (CloudKit,
+**Web-Session/2FA**), weil CalDAV nur den alten Rest liefert (2–6 VTODO statt z. B. 157 bei timo). Je Liste
+`Reminders/<Liste>_<kurz-id>/Erinnerungen.json` (vollständiger `list_reminders`-Datensatz inkl. Erledigter,
+Alarme, Orts-Auslöser, Anhänge, Hashtags, Wiederholungen) und `Erinnerungen.ics` (VTODO: Titel, Notiz,
+Fälligkeit, Status, Priorität — **nicht verlustfrei**, Rest nur im JSON). Änderungserkennung per
+Inhaltsvergleich. **`ZONE_NOT_FOUND`** (Account hat Erinnerungen nie benutzt, beobachtet bei hanna; pyicloud meldet
+das als „Changes response validation failed") ist **kein** Fehler: nichts zu sichern, nichts löschen. Einzelne
+Aussetzer (`PyiCloudAPIResponseException`) werden 3× wiederholt. **Guard:** Listing-/Listenfehler ⇒ kein Prune;
+eine plötzlich leere Liste mit lokalen Daten bleibt unangetastet. Serverseitig gelöschte Listen werden entfernt.
 
 **Notizen** (`sync/notes.py`, optional `user.sync_notes`): pyicloud-`api.notes` (CloudKit-Web-API, braucht
 die **Web-Session/2FA** wie Drive/Photos → `needs_web_login`). Je Notiz ein in sich geschlossener Ordner

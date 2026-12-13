@@ -23,7 +23,7 @@ from ..config.backup import BACKUP_DIRNAME, backup_config_to
 from ..config.paths import logs_dir
 from ..config.settings import load_settings
 from ..config.users import _UNSET, User, UsersStore, UserStatus
-from . import calendars, contacts, drive, mail, notes, photos, util
+from . import calendars, contacts, drive, mail, notes, photos, reminders, util
 from .calendars import CalendarAuthError
 from .contacts import ContactsAuthError
 from .mail import MailAuthError
@@ -93,14 +93,14 @@ def photos_deferred_reason(user: User, now: datetime) -> Optional[str]:
 # Eintrag) zählen erst nach dem ersten Erfolg.
 SERVICE_STALE_MAX = timedelta(hours=48)
 SERVICE_LABELS = {"drive": "Drive", "photos": "Photos", "notes": "Notizen",
-                  "contacts": "Kontakte", "calendars": "Kalender", "mail": "Mail"}
-_WEB_SERVICES = ("drive", "photos", "notes")
+                  "reminders": "Erinnerungen", "contacts": "Kontakte", "calendars": "Kalender", "mail": "Mail"}
+_WEB_SERVICES = ("drive", "photos", "notes", "reminders")
 
 
 def enabled_services(user: User) -> list[str]:
     """Schlüssel der für den Account aktivierten Dienste (feste Reihenfolge)."""
     flags = {"drive": user.sync_drive, "photos": user.sync_photos, "notes": user.sync_notes,
-             "contacts": user.sync_contacts, "calendars": user.sync_calendars, "mail": user.sync_mail}
+             "reminders": user.sync_reminders, "contacts": user.sync_contacts, "calendars": user.sync_calendars, "mail": user.sync_mail}
     return [k for k in SERVICE_LABELS if flags[k]]
 
 
@@ -125,13 +125,13 @@ def stale_services(user: User, now: datetime, *, skip_web: bool = False) -> list
 
 
 def needs_web_login(user: User) -> bool:
-    """True, wenn der Account den 2FA-pflichtigen Web-Login braucht (Drive/Photos/Notizen).
+    """True, wenn der Account den 2FA-pflichtigen Web-Login braucht (Drive/Photos/Notizen/Erinnerungen).
 
     Contacts (CardDAV) und Mail (IMAP) laufen mit dem app-spezifischen Passwort
     unabhängig davon — ein Account ohne Drive/Photos/Notizen hat mit dem Web-Login-Status
     (und damit auch mit "Re-Auth nötig") nichts zu tun.
     """
-    return user.sync_drive or user.sync_photos or user.sync_notes
+    return user.sync_drive or user.sync_photos or user.sync_notes or user.sync_reminders
 
 
 def _check_free_space(dest_base_path: str) -> None:
@@ -192,7 +192,7 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
     # Dann ist das KEIN echter Fehler: Lauf still überspringen (kein error-Status, keine
     # Fehler-E-Mail) UND last_run NICHT setzen -> beim nächsten Tick erneut versuchen
     # (nicht erst in `sync_interval_hours`).
-    if (user.sync_drive or user.sync_photos or user.sync_notes or user.sync_contacts or user.sync_calendars or user.sync_mail) and not is_online():
+    if (user.sync_drive or user.sync_photos or user.sync_notes or user.sync_reminders or user.sync_contacts or user.sync_calendars or user.sync_mail) and not is_online():
         LOGGER.warning("[%s] iCloud nicht erreichbar -> Lauf übersprungen (Retry beim nächsten Tick).",
                        user.apple_id)
         return _set(UserStatus.IDLE)  # last_run/last_error unverändert, kein _finalize -> keine Mail
@@ -260,6 +260,15 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
                             notify.notify("iCloud Sync – Notizen-Fehler", f"{user.apple_id}: {msg}")
                         else:
                             _mark_ok("notes")
+                    if user.sync_reminders:
+                        rs = reminders.sync_reminders(api, user.dest_base_path, user.apple_id,
+                                                      _phase_cb("reminders"))
+                        if rs.errors > 0:
+                            msg = f"Erinnerungen: {rs.errors} Fehler"
+                            reasons.append(msg)
+                            notify.notify("iCloud Sync – Erinnerungen-Fehler", f"{user.apple_id}: {msg}")
+                        else:
+                            _mark_ok("reminders")
                 except Exception as exc:  # noqa: BLE001 - harter, unerwarteter Fehler
                     LOGGER.exception("Drive/Photos-Sync für %s abgebrochen", user.apple_id)
                     reasons.append(f"Drive/Photos-Sync abgebrochen: {exc}")
