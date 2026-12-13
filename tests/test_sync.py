@@ -1448,6 +1448,30 @@ def test_reminders_engine():
     check("reminders" in events and "reminders" in u.service_ok, "reminders-engine: Phase + service_ok")
 
 
+def test_notes_heilt_luecken():
+    """Fehlt von einer Notiz nur das HTML/ein Anhang (Marker noch da), wird sie neu gesichert."""
+    dest = tempfile.mkdtemp(prefix="notes_heal_")
+    svc = FakeNotesService([FakeNoteSummary("N1", "Eins"), FakeNoteSummary("N2", "Zwei")])
+    notes.sync_notes(FakeNotesApi(svc), dest, "x@example.com")
+    root = Path(dest) / "Notes"
+    html = next(root.rglob("Eins_*/Titel.html"))
+    asset = next(root.rglob("Zwei_*/assets/N2/bild.png"))
+    html.unlink(); asset.unlink()
+    svc.exported.clear()
+    st = notes.sync_notes(FakeNotesApi(svc), dest, "x@example.com")
+    check(html.exists() and asset.exists(), "notes-heal: fehlendes HTML und fehlender Anhang wiederhergestellt")
+    check(sorted(svc.exported) == ["N1", "N2"] and st.updated == 2, f"notes-heal: beide neu exportiert ({st.summary()})")
+    svc.exported.clear()
+    st = notes.sync_notes(FakeNotesApi(svc), dest, "x@example.com")
+    check(st.skipped == 2 and not svc.exported, "notes-heal: danach wieder unverändert (kein Dauer-Export)")
+    # Alter Marker (nur Zeitstempel) bleibt gültig, solange ein HTML da ist
+    m = next(root.rglob("Eins_*/.modified"))
+    m.write_text(m.read_text().split("\n")[0])
+    svc.exported.clear()
+    st = notes.sync_notes(FakeNotesApi(svc), dest, "x@example.com")
+    check(st.skipped == 2 and not svc.exported, "notes-heal: alter Marker (nur Zeit) bleibt kompatibel")
+
+
 def test_needs_web_login():
     """Nur Drive/Photos brauchen den 2FA-pflichtigen Web-Login; Contacts/Mail nicht."""
     only_contacts_mail = User(apple_id="a@example.com", sync_drive=False, sync_photos=False,
@@ -1910,6 +1934,7 @@ if __name__ == "__main__":
     test_needs_web_login()
     test_notes()
     test_notes_guards()
+    test_notes_heilt_luecken()
     test_notes_engine()
     test_calendars()
     test_calendars_engine()

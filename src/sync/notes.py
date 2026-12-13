@@ -91,6 +91,23 @@ def _existing_files(directory: Path) -> set:
     return out
 
 
+def _is_complete(target: Path, marker: Path, token: str) -> bool:
+    """True, wenn die lokale Kopie zur Änderungszeit passt UND alle vermerkten Dateien noch da sind.
+
+    Alte Marker (nur die Änderungszeit, ohne Dateiliste) gelten, solange mindestens ein HTML da ist.
+    """
+    try:
+        lines = marker.read_text(encoding="utf-8").split("\n")
+    except OSError:
+        return False
+    if lines[0] != token:
+        return False
+    listed = [l for l in lines[1:] if l]
+    if not listed:
+        return any(target.glob("*.html"))
+    return all((target / rel).is_file() for rel in listed)
+
+
 def _is_unreadable(exc: BaseException) -> bool:
     """True bei „Notiz ohne dekodierbaren Inhalt" (pyicloud: ``NotesError: Failed to export``)."""
     return type(exc).__name__ == "NotesError" and "Failed to export" in str(exc)
@@ -152,14 +169,10 @@ def _sync_one(service, note, root: Path, stats: NoteStats, expected: set) -> Non
         return
 
     existed = marker.exists()
-    if existed and token:
-        try:
-            if marker.read_text(encoding="utf-8") == token:
-                stats.skipped += 1
-                expected |= _existing_files(target)
-                return
-        except OSError:
-            pass
+    if existed and token and _is_complete(target, marker, token):
+        stats.skipped += 1
+        expected |= _existing_files(target)
+        return
 
     with tempfile.TemporaryDirectory(prefix="icloud-note-") as tmp:
         try:
@@ -176,7 +189,10 @@ def _sync_one(service, note, root: Path, stats: NoteStats, expected: set) -> Non
             return
         _copy_tree(Path(tmp), target, expected)
 
-    util.write_bytes(marker, token.encode("utf-8"))
+    # Marker: 1. Zeile = Änderungszeit, danach die relativen Pfade aller Dateien der Notiz —
+    # so erkennt der nächste Lauf auch eine lückenhafte lokale Kopie (z. B. gelöschtes HTML/Anhang).
+    names = sorted(str(p.relative_to(target)) for p in expected if target in p.parents)
+    util.write_bytes(marker, ("\n".join([token] + names)).encode("utf-8"))
     expected.add(marker)
     if existed:
         stats.updated += 1

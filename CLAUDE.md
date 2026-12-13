@@ -315,8 +315,10 @@ eine plötzlich leere Liste mit lokalen Daten bleibt unangetastet. Serverseitig 
 die **Web-Session/2FA** wie Drive/Photos → `needs_web_login`). Je Notiz ein in sich geschlossener Ordner
 `Notes/<Notizen-Ordner>/<Titel>_<kurz-id>/` mit `<Titel>.html` und `assets/<record>/…` (Bilder, PDFs,
 Audio/Video, vCards; relative Links im HTML bleiben gültig). `kurz-id` = SHA1 der Notiz-ID. Änderungserkennung
-über die Marker-Datei `.modified` (Änderungszeit aus der Notizliste) — unveränderte Notizen werden nicht
-neu exportiert; die Liste (`iter_all`) wird jedes Mal komplett gelesen (Sekunden). Export lokal in ein
+über die Marker-Datei `.modified` (1. Zeile = Änderungszeit aus der Notizliste, danach die Pfade aller
+Dateien der Notiz): unveränderte **und vollständige** Notizen werden nicht neu exportiert, fehlt lokal eine
+vermerkte Datei (HTML/Anhang), wird neu gesichert (Selbstheilung). Der Export ist **nicht byte-deterministisch**
+(Anhangs-Dateinamen sind zufällig) — Inhalt und Größen sind aber gleich; die Liste (`iter_all`) wird jedes Mal komplett gelesen (Sekunden). Export lokal in ein
 Temp-Verzeichnis, dann per `util.write_bytes` aufs Ziel (Mount-Retry). Der HTML-Export braucht das
 Zusatzpaket **`rich`** (pyicloud-Exporter importiert `rich.console`; steht in `requirements.txt` und
 `build/setup.py`). Grenzen: nur die **eigene** private Notizen-Zone (mit dem Account geteilte Notizen
