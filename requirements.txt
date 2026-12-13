@@ -8,4 +8,5 @@
 pyobjc-framework-Cocoa==12.2.2               # AppKit/Foundation: Statusleiste, Menü, Fenster, Timer
 pyobjc-framework-UserNotifications==12.2.2   # macOS-Notifications
 pyicloud==2.6.4       # gepflegter Fork (timlaing/pyicloud): iCloud Drive + Photos + 2FA/Trust
+rich==15.0.0           # nur für den Notizen-HTML-Export (pyicloud.services.notes.rendering importiert rich.console)
 keyring==25.7.0       # Credentials im macOS-Keychain

@@ -41,6 +41,7 @@ class User:
     :param sync_shared_photos: zusätzlich die geteilte Mediathek sichern (nur mit sync_photos;
         Default aus — pro geteilter Bibliothek sollte nur EIN Account sichern).
     :param sync_contacts: iCloud Contacts sichern (vCard + Roh-JSON)? Default aus.
+    :param sync_notes: iCloud Notizen sichern (HTML + Anhänge, Web-API)? Default aus.
     :param sync_mail: iCloud Mail (IMAP) sichern? Default aus (braucht app-spezifisches Passwort).
     :param dest_base_path: Ziel-Basispfad auf dem (gemounteten) Volume.
     :param drive_excludes: Drive-relative Ordner (z. B. geteilte), die NICHT gesichert werden —
@@ -59,6 +60,7 @@ class User:
     sync_shared_photos: bool = False  # geteilte iCloud-Mediathek (Add-on zu sync_photos)
     sync_contacts: bool = False       # iCloud Contacts (vCard + Roh-JSON)
     sync_mail: bool = False
+    sync_notes: bool = False          # iCloud Notizen (HTML-Export, Web-Session)
     dest_base_path: str = ""
     drive_excludes: list = field(default_factory=list)  # Drive-Ordner (rel. Pfade), die NICHT gesichert werden
     sync_times: list = field(default_factory=list)      # eigener "HH:MM"-Plan; leer = globaler Plan
@@ -86,6 +88,7 @@ class User:
             sync_shared_photos=bool(raw.get("sync_shared_photos", False)),
             sync_contacts=bool(raw.get("sync_contacts", False)),
             sync_mail=bool(raw.get("sync_mail", False)),
+            sync_notes=bool(raw.get("sync_notes", False)),
             dest_base_path=raw.get("dest_base_path", ""),
             drive_excludes=list(raw.get("drive_excludes") or []),
             sync_times=list(raw.get("sync_times") or []),

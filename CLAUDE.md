@@ -18,7 +18,8 @@ mehrerer Accounts:
 - **iCloud Drive** (Dokumente)
 - **iCloud Photos** (Originale, inkl. Live Photos)
 - **iCloud Mail** (IMAP, rohe `.eml` je Ordner)
-- **iCloud Contacts** (vCard `.vcf` + verlustfreies Roh-`.json` je Kontakt)
+- **iCloud Contacts** (Apples Original-vCard `.vcf` je Kontakt, per CardDAV)
+- **iCloud Notizen** (HTML-Export je Notiz inkl. Anhänge, optional pro Account)
 
 Ziel-Speicher: **UNAS Pro** (gemountetes Netzlaufwerk, Pfad pro User konfigurierbar).
 
@@ -146,7 +147,8 @@ icloud-sync/
       drive.py             # iCloud Drive – Datei-Spiegel
       photos.py            # iCloud Photos – Datei-Spiegel (Originale + Live-Video)
       mail.py              # iCloud Mail – IMAP-Datei-Spiegel (.eml)
-      contacts.py          # iCloud Contacts – vCard + Roh-JSON je Kontakt
+      contacts.py          # iCloud Contacts – vCard je Kontakt (CardDAV)
+      notes.py             # iCloud Notizen – HTML-Export je Notiz (Web-API, pyicloud)
       util.py              # geteilte Helfer: Pfad-Hygiene, Retry/Backoff, Streaming, prune
   build/
     setup.py               # py2app-Config (LSUIElement, Icon, Bundle-ID de.nicx.icloud-sync)
@@ -160,6 +162,7 @@ icloud-sync/
 Pro User (`User`-Dataclass, persistiert als `users.json` in App Support):
 
 - `apple_id` (E-Mail) — eindeutiger Schlüssel
+- `sync_notes` (Default **aus**): iCloud Notizen nach `Notes/` sichern (Web-Session, siehe unten)
 - `sync_drive`, `sync_photos` (Default an), `sync_contacts` (Default **aus** — CardDAV,
   braucht wie Mail ein app-spezifisches Passwort), `sync_mail` (Default **aus** — IMAP,
   app-spezifisches Passwort)
@@ -274,6 +277,22 @@ Kontakte werden trotzdem gesichert.
 > (`/co/startup`, `/co/contacts` mit/ohne Tokens) gaben dasselbe Alte zurück; Re-Login half
 > nicht, pyicloud 2.6.5 ist an der Stelle identisch. CardDAV hatte alles korrekt. Siehe
 > Fallstrick #9.
+
+**Notizen** (`sync/notes.py`, optional `user.sync_notes`): pyicloud-`api.notes` (CloudKit-Web-API, braucht
+die **Web-Session/2FA** wie Drive/Photos → `needs_web_login`). Je Notiz ein in sich geschlossener Ordner
+`Notes/<Notizen-Ordner>/<Titel>_<kurz-id>/` mit `<Titel>.html` und `assets/<record>/…` (Bilder, PDFs,
+Audio/Video, vCards; relative Links im HTML bleiben gültig). `kurz-id` = SHA1 der Notiz-ID. Änderungserkennung
+über die Marker-Datei `.modified` (Änderungszeit aus der Notizliste) — unveränderte Notizen werden nicht
+neu exportiert; die Liste (`iter_all`) wird jedes Mal komplett gelesen (Sekunden). Export lokal in ein
+Temp-Verzeichnis, dann per `util.write_bytes` aufs Ziel (Mount-Retry). Der HTML-Export braucht das
+Zusatzpaket **`rich`** (pyicloud-Exporter importiert `rich.console`; steht in `requirements.txt` und
+`build/setup.py`). Grenzen: nur die **eigene** private Notizen-Zone (mit dem Account geteilte Notizen
+anderer Besitzer fehlen dort, liegen aber beim Besitzer — bei reinen Familien-Accounts egal); **gesperrte**
+Notizen sind nicht lesbar (vorhandene Kopie bleibt); Notizen, für die Apple Titel/Vorschau, aber keinen
+Inhalt liefert (`NotesError: Failed to export`, bei 2 von ~60 beobachtet), zählen als „nicht lesbar" und
+sind **kein** Fehler (sonst würde der Prune dauerhaft blockiert); „Zuletzt gelöscht" (`is_deleted`) wird
+nicht gesichert und lokal entfernt. **Guard:** Listing-Fehler, leere Liste oder ein Export-Fehler einer
+Notiz ⇒ kein Prune (die Kopie der betroffenen Notiz bleibt immer erhalten).
 
 **Retry/Backoff** (`util.with_retries`): exponentielles Backoff (Default 4 Versuche, ab
 2 s) nur bei retrybaren Fehlern (HTTP 429/5xx, „throttl/rate limit/timeout"). Apple nicht

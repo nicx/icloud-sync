@@ -556,6 +556,7 @@ class PreferencesWindowController(NSObject):
         specs = [("drive", "iCloud Drive", existing.sync_drive if editing else True),
                  ("photos", "iCloud Photos", existing.sync_photos if editing else True),
                  ("shared", "Geteilte Mediathek", existing.sync_shared_photos if editing else False),
+                 ("notes", "iCloud Notizen", existing.sync_notes if editing else False),
                  ("contacts", "Kontakte", existing.sync_contacts if editing else False),
                  ("mail", "Mail (app-spez. Passwort)", existing.sync_mail if editing else False)]
         y = 262
@@ -621,22 +622,23 @@ class PreferencesWindowController(NSObject):
 
         sd, sp = cbs["drive"].state() == 1, cbs["photos"].state() == 1
         ss, sc, sm = cbs["shared"].state() == 1, cbs["contacts"].state() == 1, cbs["mail"].state() == 1
-        if not (sd or sp or sc or sm):
+        sn = cbs["notes"].state() == 1
+        if not (sd or sp or sn or sc or sm):
             ui_appkit.alert("Nichts gewählt", "Mindestens einen Dienst auswählen.", "warning")
             return
 
         user = existing or User(apple_id=apple_id, status=UserStatus.IDLE)
         user.sync_drive, user.sync_photos = sd, sp
         user.sync_shared_photos = ss and sp
-        user.sync_contacts, user.sync_mail = sc, sm
+        user.sync_contacts, user.sync_mail, user.sync_notes = sc, sm, sn
         user.dest_base_path = box["dest"]
 
         # Web-Login nur bei neuem Account oder wenn noch kein Passwort hinterlegt ist.
-        if (sd or sp or sc) and not self.facade.get_web_password(apple_id):
+        if (sd or sp or sn or sc) and not self.facade.get_web_password(apple_id):
             pw = ui_appkit.ask_text("Apple-ID-Passwort",
-                                    "Nur im macOS-Keychain (für Drive/Photos/Kontakte).", secure=True)
+                                    "Nur im macOS-Keychain (für Drive/Photos/Notizen/Kontakte).", secure=True)
             if not pw:
-                ui_appkit.alert("Kein Passwort", "Ohne Apple-ID-Passwort kein Drive/Photos/Kontakte.", "warning")
+                ui_appkit.alert("Kein Passwort", "Ohne Apple-ID-Passwort kein Drive/Photos/Notizen/Kontakte.", "warning")
                 return
             self.facade.set_web_password(apple_id, pw)
             res = self.facade.login(apple_id, pw)

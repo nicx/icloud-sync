@@ -7,7 +7,8 @@ oder feste Uhrzeiten) die iCloud-Daten
 - **iCloud Drive** (Dokumente)
 - **iCloud Photos** (Originale, inkl. Live Photos)
 - **iCloud Mail** (alle Ordner, als `.eml`)
-- **iCloud Contacts** (vCard `.vcf` + verlustfreies Roh-`.json` je Kontakt)
+- **iCloud Contacts** (Apples Original-vCard `.vcf` je Kontakt, per CardDAV)
+- **iCloud Notizen** (HTML-Export je Notiz inkl. Anhänge, optional)
 
 Drive und Photos laufen über die inoffizielle iCloud-Web-API
 ([pyicloud](https://github.com/timlaing/pyicloud)); Mail über **IMAP** (Bordmittel `imaplib`).
@@ -146,7 +147,8 @@ Import sind die Passwörter ggf. neu zu setzen.
   Photos/<JJJJ>/<MM>/<kurz-id>_<dateiname>      # persönliche Mediathek; nach Erstelldatum
   SharedPhotos/<JJJJ>/<MM>/<kurz-id>_<dateiname> # geteilte Mediathek (nur wenn aktiviert)
   Mail/<Ordner>/<uid>.eml                       # echte iCloud-Ordnerstruktur, rohe RFC822-Mails
-  Contacts/<name>_<id>.vcf | .json              # vCard (importierbar) + verlustfreies Roh-JSON
+  Contacts/<name>_<id>.vcf                      # Apples Original-vCard (importierbar)
+  Notes/<Ordner>/<Titel>_<id>/<Titel>.html      # Notiz (+ assets/ mit Anhängen)
 ```
 
 **Kontakte:** Pro Kontakt eine **vCard** (`.vcf`, importierbar) **und** das **Roh-JSON**

@@ -74,6 +74,10 @@ OPTIONS = {
         "pydantic",
         "pydantic_core",
         "srp",
+        "rich",
+        "markdown_it",
+        "mdurl",
+        "pygments",
     ],
     # AppKit/Foundation/UserNotifications werden **lazy in Funktionen** importiert (damit die
     # Module ohne GUI importierbar bleiben). Explizit aufführen, damit sie sicher im Bundle

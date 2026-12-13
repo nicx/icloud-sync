@@ -43,6 +43,7 @@ def user_services_summary(user: User) -> str:
     """Kurzliste der aktiven Dienste eines Users (für Menü und Accounts-Tabelle)."""
     return ", ".join(s for s, on in (("Drive", user.sync_drive), ("Photos", user.sync_photos),
                                      ("+Geteilt", user.sync_shared_photos),
+                                     ("Notizen", user.sync_notes),
                                      ("Kontakte", user.sync_contacts),
                                      ("Mail", user.sync_mail)) if on) or "—"
 
@@ -431,6 +432,9 @@ class SyncApp:
         ph = p.get("photos")
         if ph:
             parts.append(f"Photos {ph.get('downloaded', 0)}↓ / {ph.get('seen', 0)} gepr.")
+        nt = p.get("notes")
+        if nt:
+            parts.append(f"Notizen {nt.get('downloaded', 0)}↓")
         ct = p.get("contacts")
         if ct:
             parts.append(f"Kontakte {ct.get('downloaded', 0)}↓")

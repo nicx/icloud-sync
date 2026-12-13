@@ -23,7 +23,7 @@ from ..config.backup import BACKUP_DIRNAME, backup_config_to
 from ..config.paths import logs_dir
 from ..config.settings import load_settings
 from ..config.users import _UNSET, User, UsersStore, UserStatus
-from . import contacts, drive, mail, photos, util
+from . import contacts, drive, mail, notes, photos, util
 from .contacts import ContactsAuthError
 from .mail import MailAuthError
 
@@ -88,13 +88,13 @@ def photos_deferred_reason(user: User, now: datetime) -> Optional[str]:
 
 
 def needs_web_login(user: User) -> bool:
-    """True, wenn der Account den 2FA-pflichtigen Web-Login braucht (Drive/Photos).
+    """True, wenn der Account den 2FA-pflichtigen Web-Login braucht (Drive/Photos/Notizen).
 
     Contacts (CardDAV) und Mail (IMAP) laufen mit dem app-spezifischen Passwort
-    unabhängig davon — ein Account ohne Drive/Photos hat mit dem Web-Login-Status
+    unabhängig davon — ein Account ohne Drive/Photos/Notizen hat mit dem Web-Login-Status
     (und damit auch mit "Re-Auth nötig") nichts zu tun.
     """
-    return user.sync_drive or user.sync_photos
+    return user.sync_drive or user.sync_photos or user.sync_notes
 
 
 def _check_free_space(dest_base_path: str) -> None:
@@ -155,7 +155,7 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
     # Dann ist das KEIN echter Fehler: Lauf still überspringen (kein error-Status, keine
     # Fehler-E-Mail) UND last_run NICHT setzen -> beim nächsten Tick erneut versuchen
     # (nicht erst in `sync_interval_hours`).
-    if (user.sync_drive or user.sync_photos or user.sync_contacts or user.sync_mail) and not is_online():
+    if (user.sync_drive or user.sync_photos or user.sync_notes or user.sync_contacts or user.sync_mail) and not is_online():
         LOGGER.warning("[%s] iCloud nicht erreichbar -> Lauf übersprungen (Retry beim nächsten Tick).",
                        user.apple_id)
         return _set(UserStatus.IDLE)  # last_run/last_error unverändert, kein _finalize -> keine Mail
@@ -167,7 +167,7 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
     if needs_web_login(user):
         password = keychain.get_password(user.apple_id)
         if not password:
-            msg = "Kein Apple-ID-Passwort im Keychain (Drive/Photos)"
+            msg = "Kein Apple-ID-Passwort im Keychain (Drive/Photos/Notizen)"
             LOGGER.error("[%s] %s", user.apple_id, msg)
             reasons.append(msg)
         else:
@@ -175,7 +175,7 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
             if result.needs_2fa:
                 web_reauth = True
                 notify.notify("iCloud Sync – Re-Auth nötig",
-                              f"{user.apple_id}: bitte erneut anmelden (Drive/Photos).")
+                              f"{user.apple_id}: bitte erneut anmelden (Drive/Photos/Notizen).")
             elif result.error or result.api is None:
                 msg = result.error or "Login fehlgeschlagen (Drive/Photos)"
                 LOGGER.error("[%s] %s", user.apple_id, msg)
@@ -205,6 +205,13 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
                                 notify.notify("iCloud Sync – Photos-Fehler", f"{user.apple_id}: {msg}")
                         else:
                             user.last_photos_ok = _now_iso()
+                    if user.sync_notes:
+                        ns = notes.sync_notes(api, user.dest_base_path, user.apple_id,
+                                              _phase_cb("notes"))
+                        if ns.errors > 0:
+                            msg = f"Notizen: {ns.errors} Fehler"
+                            reasons.append(msg)
+                            notify.notify("iCloud Sync – Notizen-Fehler", f"{user.apple_id}: {msg}")
                 except Exception as exc:  # noqa: BLE001 - harter, unerwarteter Fehler
                     LOGGER.exception("Drive/Photos-Sync für %s abgebrochen", user.apple_id)
                     reasons.append(f"Drive/Photos-Sync abgebrochen: {exc}")

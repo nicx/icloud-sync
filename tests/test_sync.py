@@ -20,7 +20,7 @@ import sys
 sys.path.insert(0, os.getcwd())
 
 from pathlib import Path  # noqa: E402
-from src.sync import drive, photos, mail, contacts, engine, util  # noqa: E402
+from src.sync import drive, photos, mail, contacts, notes, engine, util  # noqa: E402
 from src.config.users import User, UserStatus  # noqa: E402
 
 # Tests laufen ohne Netz: Erreichbarkeitsprüfung global auf "online" setzen, damit run_user
@@ -957,6 +957,161 @@ def test_engine_all_services():
     check(os.path.exists(os.path.join(dest, "Mail", "INBOX", "1.eml")), "engine: Mail-Datei")
 
 
+# --- Notizen -----------------------------------------------------------------
+
+class NotesError(Exception):
+    """Gleicher Klassenname wie pyicloud.services.notes.service.NotesError (Erkennung per Name)."""
+
+
+class NoteLockedError(NotesError):
+    pass
+
+
+class FakeNoteSummary:
+    def __init__(self, nid, title, folder="Notes", modified=1, deleted=False, locked=False):
+        self.id, self.title, self.folder_name = nid, title, folder
+        self.modified_at = datetime(2026, 1, modified, tzinfo=timezone.utc)
+        self.is_deleted, self.is_locked = deleted, locked
+
+
+class FakeNotesService:
+    def __init__(self, items, broken=(), unreadable=()):
+        self.items, self.broken, self.unreadable = items, set(broken), set(unreadable)
+        self.exported = []
+        self.list_fails = False
+
+    def iter_all(self, since=None):
+        if self.list_fails:
+            raise RuntimeError("Apple down")
+        return iter(list(self.items))
+
+    def export_note(self, note_id, output_dir):
+        if note_id in self.broken:
+            raise RuntimeError("Netz weg")
+        if note_id in self.unreadable:
+            raise NotesError(f"Failed to export note: {note_id}")
+        self.exported.append(note_id)
+        os.makedirs(os.path.join(output_dir, "assets", note_id), exist_ok=True)
+        with open(os.path.join(output_dir, "Titel.html"), "w") as fh:
+            fh.write(f"<p>{note_id}</p>")
+        with open(os.path.join(output_dir, "assets", note_id, "bild.png"), "wb") as fh:
+            fh.write(b"png")
+        return os.path.join(output_dir, "Titel.html")
+
+
+class FakeNotesApi:
+    def __init__(self, service):
+        self.notes = service
+
+
+def _note_files(dest):
+    root = Path(dest) / "Notes"
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+
+
+def test_notes():
+    dest = tempfile.mkdtemp(prefix="notes_")
+    items = [FakeNoteSummary("N1", "Einkauf", "Familie"),
+             FakeNoteSummary("N2", "Idee/Plan", "Notes"),
+             FakeNoteSummary("N3", "Weg", "Recently Deleted", deleted=True)]
+    svc = FakeNotesService(items)
+    st = notes.sync_notes(FakeNotesApi(svc), dest, "x@example.com")
+    check(st.downloaded == 2 and st.errors == 0, f"notes: 2 neu, gelöschte übersprungen ({st.summary()})")
+    files = _note_files(dest)
+    check(any(f.startswith("Familie/Einkauf_") and f.endswith("Titel.html") for f in files),
+          f"notes: HTML im Ordner/Titel-Schema ({files})")
+    check(any("assets/N1/bild.png" in f for f in files), "notes: Assets neben dem HTML")
+    check(not any("Weg" in f for f in files), "notes: gelöschte Notiz nicht gesichert")
+    check(any("Idee_Plan_" in f for f in files), "notes: Slash im Titel entschärft")
+
+    # 2. Lauf: unverändert -> kein Export
+    svc.exported.clear()
+    st2 = notes.sync_notes(FakeNotesApi(svc), dest, "x@example.com")
+    check(st2.skipped == 2 and not svc.exported and st2.deleted == 0, f"notes: 2. Lauf unverändert ({st2.summary()})")
+
+    # Änderung -> neu exportiert, nur diese
+    items[0] = FakeNoteSummary("N1", "Einkauf", "Familie", modified=5)
+    st3 = notes.sync_notes(FakeNotesApi(svc), dest, "x@example.com")
+    check(st3.updated == 1 and svc.exported == ["N1"], f"notes: nur geänderte Notiz neu ({st3.summary()})")
+
+    # Umbenennen -> alte Kopie weg (Spiegel)
+    items[0] = FakeNoteSummary("N1", "Einkauf neu", "Familie", modified=6)
+    notes.sync_notes(FakeNotesApi(svc), dest, "x@example.com")
+    files = _note_files(dest)
+    check(not any("Einkauf_" in f for f in files) and any("Einkauf neu_" in f for f in files),
+          "notes: Umbenennung ersetzt alte Kopie")
+
+    # Serverseitig gelöscht -> lokal entfernt
+    del items[1]
+    st4 = notes.sync_notes(FakeNotesApi(svc), dest, "x@example.com")
+    check(st4.deleted >= 1 and not any("Idee_Plan" in f for f in _note_files(dest)),
+          "notes: serverseitig gelöschte Notiz wird entfernt")
+
+
+def test_notes_guards():
+    dest = tempfile.mkdtemp(prefix="notes_guard_")
+    items = [FakeNoteSummary("N1", "Eins"), FakeNoteSummary("N2", "Zwei"),
+             FakeNoteSummary("N3", "Drei", locked=True)]
+    svc = FakeNotesService(items)
+    notes.sync_notes(FakeNotesApi(svc), dest, "x@example.com")
+    before = _note_files(dest)
+    check(len(before) == 6, f"notes-guard: 2 Notizen je HTML+Asset+Marker ({before})")
+
+    # Listing schlägt fehl -> nichts löschen
+    svc.list_fails = True
+    st = notes.sync_notes(FakeNotesApi(svc), dest, "x@example.com")
+    check(st.errors == 1 and _note_files(dest) == before, "notes-guard: Listing-Fehler löscht nichts")
+    svc.list_fails = False
+
+    # Leere Liste -> nichts löschen
+    svc.items = []
+    st = notes.sync_notes(FakeNotesApi(svc), dest, "x@example.com")
+    check(_note_files(dest) == before and st.deleted == 0, "notes-guard: leere Liste löscht nichts")
+    svc.items = items
+
+    # Export-Fehler einer Notiz -> Fehler, vorhandene Kopie bleibt, kein Prune
+    items[0] = FakeNoteSummary("N1", "Eins", modified=9)
+    del items[1]
+    svc.broken = {"N1"}
+    st = notes.sync_notes(FakeNotesApi(svc), dest, "x@example.com")
+    check(st.errors == 1 and st.deleted == 0 and _note_files(dest) == before,
+          f"notes-guard: Einzelfehler -> Kopie bleibt, kein Prune ({st.summary()})")
+    svc.broken = set()
+
+    # Nicht exportierbare Notiz ist kein Fehler und blockiert den Prune nicht
+    svc.unreadable = {"N1"}
+    items.append(FakeNoteSummary("N4", "Vier"))
+    st = notes.sync_notes(FakeNotesApi(svc), dest, "x@example.com")
+    check(st.errors == 0 and st.unreadable == 1, f"notes-guard: unlesbare Notiz zählt, kein Fehler ({st.summary()})")
+    check(any("Eins_" in f for f in _note_files(dest)), "notes-guard: unlesbare Notiz behält alte Kopie")
+    check(not any("Zwei_" in f for f in _note_files(dest)), "notes-guard: sonst wird weiter gespiegelt")
+
+    # Gesperrte Notiz: nie gelöscht, wird nur gezählt
+    st = notes.sync_notes(FakeNotesApi(svc), dest, "x@example.com")
+    check(st.locked == 1, "notes-guard: gesperrte Notiz gezählt")
+
+
+def test_notes_engine():
+    """sync_notes braucht den Web-Login und läuft in der Engine mit."""
+    u = User(apple_id="n@example.com", sync_drive=False, sync_photos=False, sync_notes=True)
+    check(engine.needs_web_login(u) is True, "notes: needs_web_login True")
+    d = User.from_dict(User(apple_id="n@example.com", sync_notes=True).to_dict())
+    check(d.sync_notes is True and User.from_dict({"apple_id": "o@example.com"}).sync_notes is False,
+          "notes: sync_notes überlebt Roundtrip, Default aus")
+
+    dest = tempfile.mkdtemp(prefix="notes_engine_")
+    from src.auth import session as sess, keychain
+    keychain.get_password = lambda aid: "secret"
+    sess.login = lambda aid, pw: sess.LoginResult(
+        api=FakeNotesApi(FakeNotesService([FakeNoteSummary("N1", "Eins")])))
+    u.dest_base_path = dest
+    events = []
+    status = engine.run_user(u, progress_cb=lambda aid, ph, c: events.append(ph))
+    check(status == UserStatus.OK, f"notes-engine: OK (war {status})")
+    check("notes" in events, f"notes-engine: Phase gemeldet ({set(events)})")
+    check(any("Eins_" in f for f in _note_files(dest)), "notes-engine: Notiz gesichert")
+
+
 def test_needs_web_login():
     """Nur Drive/Photos brauchen den 2FA-pflichtigen Web-Login; Contacts/Mail nicht."""
     only_contacts_mail = User(apple_id="a@example.com", sync_drive=False, sync_photos=False,
@@ -1417,6 +1572,9 @@ if __name__ == "__main__":
     test_session_dir_perms()
     test_engine_all_services()
     test_needs_web_login()
+    test_notes()
+    test_notes_guards()
+    test_notes_engine()
     test_engine_mail_independent_of_web()
     test_engine_mount_missing()
     test_engine_records_last_error()
