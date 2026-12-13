@@ -45,6 +45,7 @@ def user_services_summary(user: User) -> str:
                                      ("+Geteilt", user.sync_shared_photos),
                                      ("Notizen", user.sync_notes),
                                      ("Kontakte", user.sync_contacts),
+                                     ("Kalender", user.sync_calendars),
                                      ("Mail", user.sync_mail)) if on) or "—"
 
 
@@ -435,6 +436,9 @@ class SyncApp:
         nt = p.get("notes")
         if nt:
             parts.append(f"Notizen {nt.get('downloaded', 0)}↓")
+        cal = p.get("calendars")
+        if cal:
+            parts.append(f"Kalender {cal.get('downloaded', 0)}↓")
         ct = p.get("contacts")
         if ct:
             parts.append(f"Kontakte {ct.get('downloaded', 0)}↓")

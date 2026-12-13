@@ -558,6 +558,7 @@ class PreferencesWindowController(NSObject):
                  ("shared", "Geteilte Mediathek", existing.sync_shared_photos if editing else False),
                  ("notes", "iCloud Notizen", existing.sync_notes if editing else False),
                  ("contacts", "Kontakte", existing.sync_contacts if editing else False),
+                 ("calendars", "Kalender (app-spez. Passwort)", existing.sync_calendars if editing else False),
                  ("mail", "Mail (app-spez. Passwort)", existing.sync_mail if editing else False)]
         y = 262
         for key, title, on in specs:
@@ -623,7 +624,8 @@ class PreferencesWindowController(NSObject):
         sd, sp = cbs["drive"].state() == 1, cbs["photos"].state() == 1
         ss, sc, sm = cbs["shared"].state() == 1, cbs["contacts"].state() == 1, cbs["mail"].state() == 1
         sn = cbs["notes"].state() == 1
-        if not (sd or sp or sn or sc or sm):
+        scal = cbs["calendars"].state() == 1
+        if not (sd or sp or sn or sc or scal or sm):
             ui_appkit.alert("Nichts gewählt", "Mindestens einen Dienst auswählen.", "warning")
             return
 
@@ -631,6 +633,7 @@ class PreferencesWindowController(NSObject):
         user.sync_drive, user.sync_photos = sd, sp
         user.sync_shared_photos = ss and sp
         user.sync_contacts, user.sync_mail, user.sync_notes = sc, sm, sn
+        user.sync_calendars = scal
         user.dest_base_path = box["dest"]
 
         # Web-Login nur bei neuem Account oder wenn noch kein Passwort hinterlegt ist.
@@ -649,11 +652,12 @@ class PreferencesWindowController(NSObject):
             if res.needs_2fa and not self._do_2fa(res.api, apple_id):
                 user.status = UserStatus.NEEDS_REAUTH
 
-        if sm and not self.facade.get_mail_password(apple_id):
+        if (sm or scal) and not self.facade.get_mail_password(apple_id):
             if not self._prompt_mail_pw(apple_id):
-                user.sync_mail = False
-                ui_appkit.alert("Mail übersprungen",
-                                "Ohne app-spezifisches Passwort wird Mail nicht gesichert.", "warning")
+                user.sync_mail = user.sync_calendars = False
+                ui_appkit.alert("Mail/Kalender übersprungen",
+                                "Ohne app-spezifisches Passwort werden Mail und Kalender nicht gesichert.",
+                                "warning")
 
         if editing:
             self.facade.update_user(user)

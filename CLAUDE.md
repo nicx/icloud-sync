@@ -19,6 +19,7 @@ mehrerer Accounts:
 - **iCloud Photos** (Originale, inkl. Live Photos)
 - **iCloud Mail** (IMAP, rohe `.eml` je Ordner)
 - **iCloud Contacts** (Apples Original-vCard `.vcf` je Kontakt, per CardDAV)
+- **iCloud Kalender** (Original-`.ics` je Termin, per CalDAV)
 - **iCloud Notizen** (HTML-Export je Notiz inkl. Anhänge, optional pro Account)
 
 Ziel-Speicher: **UNAS Pro** (gemountetes Netzlaufwerk, Pfad pro User konfigurierbar).
@@ -148,6 +149,7 @@ icloud-sync/
       photos.py            # iCloud Photos – Datei-Spiegel (Originale + Live-Video)
       mail.py              # iCloud Mail – IMAP-Datei-Spiegel (.eml)
       contacts.py          # iCloud Contacts – vCard je Kontakt (CardDAV)
+      calendars.py         # iCloud Kalender – .ics je Termin (CalDAV)
       notes.py             # iCloud Notizen – HTML-Export je Notiz (Web-API, pyicloud)
       util.py              # geteilte Helfer: Pfad-Hygiene, Retry/Backoff, Streaming, prune
   build/
@@ -162,6 +164,7 @@ icloud-sync/
 Pro User (`User`-Dataclass, persistiert als `users.json` in App Support):
 
 - `apple_id` (E-Mail) — eindeutiger Schlüssel
+- `sync_calendars` (Default **aus**): iCloud Kalender nach `Calendars/` (CalDAV, app-spezifisches Passwort)
 - `sync_notes` (Default **aus**): iCloud Notizen nach `Notes/` sichern (Web-Session, siehe unten)
 - `sync_drive`, `sync_photos` (Default an), `sync_contacts` (Default **aus** — CardDAV,
   braucht wie Mail ein app-spezifisches Passwort), `sync_mail` (Default **aus** — IMAP,
@@ -277,6 +280,17 @@ Kontakte werden trotzdem gesichert.
 > (`/co/startup`, `/co/contacts` mit/ohne Tokens) gaben dasselbe Alte zurück; Re-Login half
 > nicht, pyicloud 2.6.5 ist an der Stelle identisch. CardDAV hatte alles korrekt. Siehe
 > Fallstrick #9.
+
+**Kalender** (`sync/calendars.py`, optional `user.sync_calendars`): **CalDAV** (`caldav.icloud.com`) mit dem
+app-spezifischen Passwort wie Contacts/Mail → **unabhängig von Web-Session/2FA**. Je Termin
+`Calendars/<Kalender>_<kurz-id>/<Titel>_<kurz-id>.ics` (Apples Original-iCalendar, byte-genau); je
+Kalender-Sammlung ein `REPORT`. **Mit dem Account geteilte Kalender** (`resourcetype` `shared`, nicht
+`shared-owner`) werden **übersprungen** — sie liegen beim Besitzer (2026-12: dieselben drei Familienkalender
+mit 2167/2247/2563 Terminen tauchten bei vier Accounts auf). Setzt voraus, dass der Besitzer gesichert wird.
+**Erinnerungen** stehen über CalDAV **nicht** vollständig drin (nur der alte VTODO-Stand: 2–6 Einträge, während
+die Web-API bei timo 157 liefert); vorhandene VTODO-Sammlungen werden mitgesichert, sind aber kein
+Erinnerungen-Backup. **Guards:** Fehler bei einem Kalender ⇒ kein Prune (Kopie bleibt); ein plötzlich leerer
+Kalender mit lokalen Terminen ⇒ Kopie bleibt (API-Aussetzer-Schutz).
 
 **Notizen** (`sync/notes.py`, optional `user.sync_notes`): pyicloud-`api.notes` (CloudKit-Web-API, braucht
 die **Web-Session/2FA** wie Drive/Photos → `needs_web_login`). Je Notiz ein in sich geschlossener Ordner

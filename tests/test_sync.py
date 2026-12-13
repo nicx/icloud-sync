@@ -20,7 +20,7 @@ import sys
 sys.path.insert(0, os.getcwd())
 
 from pathlib import Path  # noqa: E402
-from src.sync import drive, photos, mail, contacts, notes, engine, util  # noqa: E402
+from src.sync import drive, photos, mail, contacts, calendars, notes, engine, util  # noqa: E402
 from src.config.users import User, UserStatus  # noqa: E402
 
 # Tests laufen ohne Netz: Erreichbarkeitsprüfung global auf "online" setzen, damit run_user
@@ -1112,6 +1112,157 @@ def test_notes_engine():
     check(any("Eins_" in f for f in _note_files(dest)), "notes-engine: Notiz gesichert")
 
 
+# --- Kalender (CalDAV) --------------------------------------------------------
+
+class FakeCalDAV:
+    """Minimaler CalDAV-Server. ``cals`` = [(ordner, name, typen, komponente, [(href, ics)])];
+    ``typen`` z. B. "" / "shared" / "shared-owner"; ``fail`` = Ordner, dessen REPORT mit 500 scheitert."""
+
+    def __init__(self, cals, auth_ok=True, fail=()):
+        self.cals, self.auth_ok, self.fail = cals, auth_ok, set(fail)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def request(self, method, url, data=None, headers=None, auth=None, timeout=None):
+        if not self.auth_ok:
+            return FakeDavResponse(401, "")
+        if method == "REPORT":
+            for ordner, _n, _t, _c, items in self.cals:
+                if url.rstrip("/").endswith("/" + ordner):
+                    if ordner in self.fail:
+                        return FakeDavResponse(500, "")
+                    teile = []
+                    for href, ics in items:
+                        esc = (ics.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                                  .replace("\r", "&#13;"))
+                        teile.append('<response><href>%s</href><propstat><prop>'
+                                     '<calendar-data xmlns="urn:ietf:params:xml:ns:caldav">%s</calendar-data>'
+                                     '</prop></propstat></response>' % (href, esc))
+                    return FakeDavResponse(207, '<multistatus xmlns="DAV:">%s</multistatus>' % "".join(teile))
+            return FakeDavResponse(404, "")
+        if url.endswith("caldav.icloud.com/"):
+            return FakeDavResponse(207,
+                '<multistatus xmlns="DAV:"><response><href>/</href><propstat><prop>'
+                '<current-user-principal><href>/7/principal/</href></current-user-principal>'
+                '</prop></propstat></response></multistatus>')
+        if url.endswith("/principal/"):
+            return FakeDavResponse(207,
+                '<multistatus xmlns="DAV:"><response><href>/7/principal/</href><propstat><prop>'
+                '<calendar-home-set xmlns="urn:ietf:params:xml:ns:caldav">'
+                '<href xmlns="DAV:">https://p1-caldav.icloud.com/7/calendars/</href>'
+                '</calendar-home-set></prop></propstat></response></multistatus>')
+        teile = ['<response><href>/7/calendars/</href><propstat><prop><resourcetype><collection/>'
+                 '</resourcetype></prop></propstat></response>',
+                 '<response><href>/7/calendars/inbox/</href><propstat><prop><resourcetype><collection/>'
+                 '</resourcetype></prop></propstat></response>']
+        for ordner, name, typ, komp, _items in self.cals:
+            extra = '<%s/>' % typ if typ else ""
+            teile.append('<response><href>/7/calendars/%s/</href><propstat><prop><resourcetype><collection/>'
+                         '<calendar xmlns="urn:ietf:params:xml:ns:caldav"/>%s</resourcetype>'
+                         '<displayname>%s</displayname>'
+                         '<supported-calendar-component-set xmlns="urn:ietf:params:xml:ns:caldav">'
+                         '<comp name="%s"/></supported-calendar-component-set></prop></propstat></response>'
+                         % (ordner, extra, name, komp))
+        return FakeDavResponse(207, '<multistatus xmlns="DAV:">%s</multistatus>' % "".join(teile))
+
+
+def ics(uid, summary, extra=""):
+    zeilen = ["BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:%s" % uid, "SUMMARY:%s" % summary]
+    if extra:
+        zeilen.append(extra)
+    zeilen += ["END:VEVENT", "END:VCALENDAR"]
+    return "\r\n".join(zeilen) + "\r\n"
+
+
+def test_calendars():
+    dest = tempfile.mkdtemp(prefix="cal_")
+    root = os.path.join(dest, "Calendars")
+    e1 = ("/7/calendars/priv/a.ics", ics("U1", "Zahnarzt"))
+    e2 = ("/7/calendars/priv/b.ics", ics("U2", "Urlaub/Italien"))
+    fam = ("/7/calendars/fam/c.ics", ics("U3", "Familienfeier"))
+    todo = ("/7/calendars/todo/d.ics", "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:U4\r\nSUMMARY:Milch\r\n"
+                                         "END:VTODO\r\nEND:VCALENDAR\r\n")
+    geteilt = ("/7/calendars/fremd/e.ics", ics("U5", "Fremdtermin"))
+
+    def cals(priv=(e1, e2)):
+        return [("priv", "Privat", "", "VEVENT", list(priv)),
+                ("fam", "Familie", "shared-owner", "VEVENT", [fam]),
+                ("todo", "Aufgaben", "", "VTODO", [todo]),
+                ("fremd", "Fremder Kalender", "shared", "VEVENT", [geteilt])]
+
+    def lauf(dav):
+        calendars.requests.Session = lambda: dav
+        return calendars.sync_calendars("c@example.com", "app-pw", dest)
+
+    def alle():
+        return sorted(str(p.relative_to(root)) for p in Path(root).rglob("*") if p.is_file())
+
+    echt = calendars.requests.Session
+    try:
+        s = lauf(FakeCalDAV(cals()))
+        files = alle()
+        check(s.downloaded == 4 and s.calendars == 3 and s.shared_skipped == 1 and s.errors == 0,
+              f"calendars: 4 Termine, 3 Kalender, 1 geteilter übersprungen ({s.summary()})")
+        check(not any("Fremd" in f for f in files), "calendars: mit dem Account geteilter Kalender nicht gesichert")
+        check(any(f.startswith("Familie_") for f in files), "calendars: shared-owner wird gesichert")
+        check(any("Zahnarzt_" in f and f.endswith(".ics") for f in files), f"calendars: Titel im Dateinamen ({files})")
+        check(any("Urlaub_Italien_" in f for f in files), "calendars: Slash im Titel entschärft")
+        f1 = [f for f in files if "Zahnarzt_" in f][0]
+        check((Path(root) / f1).read_bytes() == e1[1].encode("utf-8"), "calendars: ICS byte-genau wie von Apple")
+
+        s2 = lauf(FakeCalDAV(cals()))
+        check(s2.skipped == 4 and s2.downloaded == 0 and s2.updated == 0 and s2.deleted == 0,
+              f"calendars: 2. Lauf unverändert ({s2.summary()})")
+
+        e1b = (e1[0], ics("U1", "Zahnarzt", "LOCATION:Praxis"))
+        s3 = lauf(FakeCalDAV(cals((e1b, e2))))
+        check(s3.updated == 1 and s3.downloaded == 0, f"calendars: Änderung = updated ({s3.summary()})")
+
+        s4 = lauf(FakeCalDAV(cals((e1b,))))
+        check(s4.deleted == 1 and not any("Urlaub" in f for f in alle()),
+              f"calendars: serverseitig gelöschter Termin wird entfernt ({s4.summary()})")
+        n = len(alle())
+
+        s5 = lauf(FakeCalDAV(cals(), fail=("priv",)))
+        check(s5.errors == 1 and s5.deleted == 0 and len(alle()) == n,
+              f"calendars Guard: Fehler bei einem Kalender -> nichts gelöscht ({s5.summary()})")
+
+        s6 = lauf(FakeCalDAV(cals(priv=())))
+        check(s6.deleted == 0 and len(alle()) == n and s6.errors == 0,
+              f"calendars Guard: plötzlich leerer Kalender -> Kopie bleibt ({s6.summary()})")
+
+        try:
+            lauf(FakeCalDAV(cals(), auth_ok=False))
+            check(False, "calendars: 401 muss CalendarAuthError werfen")
+        except calendars.CalendarAuthError:
+            check(len(alle()) == n, "calendars Auth-Guard: kein Löschen bei 401")
+    finally:
+        calendars.requests.Session = echt
+
+
+def test_calendars_engine():
+    u = User(apple_id="k@example.com", sync_drive=False, sync_photos=False, sync_calendars=True)
+    check(engine.needs_web_login(u) is False, "calendars: braucht keinen Web-Login")
+    check(User.from_dict(u.to_dict()).sync_calendars is True
+          and User.from_dict({"apple_id": "o@example.com"}).sync_calendars is False,
+          "calendars: sync_calendars überlebt Roundtrip, Default aus")
+    dest = tempfile.mkdtemp(prefix="cal_engine_")
+    u.dest_base_path = dest
+    from src.auth import keychain
+    keychain.get_mail_password = lambda aid: "app-pw"
+    calendars.requests.Session = lambda: FakeCalDAV([("priv", "Privat", "", "VEVENT",
+                                                      [("/7/calendars/priv/a.ics", ics("U1", "Termin"))])])
+    events = []
+    status = engine.run_user(u, progress_cb=lambda aid, ph, c: events.append(ph))
+    check(status == UserStatus.OK, f"calendars-engine: OK (war {status})")
+    check("calendars" in events, f"calendars-engine: Phase gemeldet ({set(events)})")
+    check(any(Path(dest, "Calendars").rglob("Termin_*.ics")), "calendars-engine: Termin gesichert")
+
+
 def test_needs_web_login():
     """Nur Drive/Photos brauchen den 2FA-pflichtigen Web-Login; Contacts/Mail nicht."""
     only_contacts_mail = User(apple_id="a@example.com", sync_drive=False, sync_photos=False,
@@ -1575,6 +1726,8 @@ if __name__ == "__main__":
     test_notes()
     test_notes_guards()
     test_notes_engine()
+    test_calendars()
+    test_calendars_engine()
     test_engine_mail_independent_of_web()
     test_engine_mount_missing()
     test_engine_records_last_error()

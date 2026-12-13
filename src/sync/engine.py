@@ -23,7 +23,8 @@ from ..config.backup import BACKUP_DIRNAME, backup_config_to
 from ..config.paths import logs_dir
 from ..config.settings import load_settings
 from ..config.users import _UNSET, User, UsersStore, UserStatus
-from . import contacts, drive, mail, notes, photos, util
+from . import calendars, contacts, drive, mail, notes, photos, util
+from .calendars import CalendarAuthError
 from .contacts import ContactsAuthError
 from .mail import MailAuthError
 
@@ -155,7 +156,7 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
     # Dann ist das KEIN echter Fehler: Lauf still überspringen (kein error-Status, keine
     # Fehler-E-Mail) UND last_run NICHT setzen -> beim nächsten Tick erneut versuchen
     # (nicht erst in `sync_interval_hours`).
-    if (user.sync_drive or user.sync_photos or user.sync_notes or user.sync_contacts or user.sync_mail) and not is_online():
+    if (user.sync_drive or user.sync_photos or user.sync_notes or user.sync_contacts or user.sync_calendars or user.sync_mail) and not is_online():
         LOGGER.warning("[%s] iCloud nicht erreichbar -> Lauf übersprungen (Retry beim nächsten Tick).",
                        user.apple_id)
         return _set(UserStatus.IDLE)  # last_run/last_error unverändert, kein _finalize -> keine Mail
@@ -243,6 +244,32 @@ def run_user(user: User, store: Optional[UsersStore] = None, progress_cb=None) -
             except Exception as exc:  # noqa: BLE001
                 LOGGER.exception("Contacts-Sync für %s abgebrochen", user.apple_id)
                 reasons.append(f"Contacts-Sync abgebrochen: {exc}")
+
+    # 2c) Kalender (CalDAV) – wie Contacts: app-spezifisches Passwort, unabhängig von der Web-Session.
+    if user.sync_calendars:
+        app_pw = keychain.get_mail_password(user.apple_id)
+        if not app_pw:
+            msg = "Kein app-spezifisches Passwort im Keychain (Kalender)"
+            LOGGER.error("[%s] %s", user.apple_id, msg)
+            notify.notify("iCloud Sync – App-Passwort fehlt",
+                          f"{user.apple_id}: app-spezifisches Passwort für Kalender setzen.")
+            reasons.append(msg)
+        else:
+            try:
+                cl = calendars.sync_calendars(user.apple_id, app_pw, user.dest_base_path,
+                                              _phase_cb("calendars"))
+                if cl.errors > 0:
+                    msg = f"Kalender: {cl.errors} Fehler"
+                    reasons.append(msg)
+                    notify.notify("iCloud Sync – Kalender-Fehler", f"{user.apple_id}: {msg}")
+            except CalendarAuthError as exc:
+                msg = "Kalender-Login abgelehnt (App-Passwort prüfen/neu erzeugen)"
+                LOGGER.error("[%s] %s: %s", user.apple_id, msg, exc)
+                notify.notify("iCloud Sync – Kalender-Login", f"{user.apple_id}: {msg}")
+                reasons.append(msg)
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.exception("Kalender-Sync für %s abgebrochen", user.apple_id)
+                reasons.append(f"Kalender-Sync abgebrochen: {exc}")
 
     # 3) Mail (IMAP) – eigene Credentials, unabhängig von der Web-Session.
     if user.sync_mail:

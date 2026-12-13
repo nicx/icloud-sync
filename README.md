@@ -8,6 +8,7 @@ oder feste Uhrzeiten) die iCloud-Daten
 - **iCloud Photos** (Originale, inkl. Live Photos)
 - **iCloud Mail** (alle Ordner, als `.eml`)
 - **iCloud Contacts** (Apples Original-vCard `.vcf` je Kontakt, per CardDAV)
+- **iCloud Kalender** (Original-`.ics` je Termin, per CalDAV)
 - **iCloud Notizen** (HTML-Export je Notiz inkl. Anhänge, optional)
 
 Drive und Photos laufen über die inoffizielle iCloud-Web-API
@@ -148,6 +149,7 @@ Import sind die Passwörter ggf. neu zu setzen.
   SharedPhotos/<JJJJ>/<MM>/<kurz-id>_<dateiname> # geteilte Mediathek (nur wenn aktiviert)
   Mail/<Ordner>/<uid>.eml                       # echte iCloud-Ordnerstruktur, rohe RFC822-Mails
   Contacts/<name>_<id>.vcf                      # Apples Original-vCard (importierbar)
+  Calendars/<Kalender>_<id>/<Titel>_<id>.ics    # Apples Original-iCalendar je Termin
   Notes/<Ordner>/<Titel>_<id>/<Titel>.html      # Notiz (+ assets/ mit Anhängen)
 ```
 
