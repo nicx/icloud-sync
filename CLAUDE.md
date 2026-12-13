@@ -290,8 +290,9 @@ Zusatzpaket **`rich`** (pyicloud-Exporter importiert `rich.console`; steht in `r
 anderer Besitzer fehlen dort, liegen aber beim Besitzer — bei reinen Familien-Accounts egal); **gesperrte**
 Notizen sind nicht lesbar (vorhandene Kopie bleibt); Notizen, für die Apple Titel/Vorschau, aber keinen
 Inhalt liefert (`NotesError: Failed to export`, bei 2 von ~60 beobachtet), zählen als „nicht lesbar" und
-sind **kein** Fehler (sonst würde der Prune dauerhaft blockiert); „Zuletzt gelöscht" (`is_deleted`) wird
-nicht gesichert und lokal entfernt. **Guard:** Listing-Fehler, leere Liste oder ein Export-Fehler einer
+sind **kein** Fehler (sonst würde der Prune dauerhaft blockiert); der Apple-Papierkorb („Recently Deleted", 30 Tage)
+wird **mitgesichert** (Flag `is_deleted` ist dort nicht gesetzt); endgültig gelöschte Notizen
+(`is_deleted`) werden nicht gesichert und lokal entfernt. **Guard:** Listing-Fehler, leere Liste oder ein Export-Fehler einer
 Notiz ⇒ kein Prune (die Kopie der betroffenen Notiz bleibt immer erhalten).
 
 **Retry/Backoff** (`util.with_retries`): exponentielles Backoff (Default 4 Versuche, ab

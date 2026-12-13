@@ -16,8 +16,10 @@ geladen werden (das Dateisystem ist der Zustand, kein Manifest).
 * Notizen ohne dekodierbaren Inhalt (Apple liefert Titel/Vorschau, aber keinen Text) lassen sich
   nicht exportieren. Das ist kein Lauf-Fehler (sonst würde eine einzelne solche Notiz jeden Lauf
   melden und den Spiegel-Prune blockieren) — sie werden gezählt und geloggt.
-* Notizen im Ordner „Zuletzt gelöscht" (``is_deleted``) werden nicht gesichert; der Spiegel
-  entfernt sie lokal (Historie liefern die UNAS-Snapshots).
+* Notizen im Apple-Ordner „Recently Deleted" (Papierkorb, 30 Tage) werden **mitgesichert**
+  (Ordnername wie von Apple geliefert, ``is_deleted`` ist dafür nicht gesetzt) — so übersteht
+  eine versehentlich gelöschte Notiz auch Apples Aufbewahrungsfrist. Erst wenn Apple sie endgültig
+  entfernt (``is_deleted``), entfernt der Spiegel sie lokal.
 
 **Spiegel-Guard:** Gelöscht wird nur nach vollständigem, fehlerfreiem Listing und nicht-leerem
 ``expected``-Set. Fehler bei einer Notiz schützen deren vorhandene Kopie und verhindern den Prune.
