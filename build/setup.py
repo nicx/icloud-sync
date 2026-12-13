@@ -78,11 +78,14 @@ OPTIONS = {
         "markdown_it",
         "mdurl",
         "pygments",
+        # Notizen-Export (pyicloud.services.notes): protobuf-Dekodierung + HTML-Bau
+        "tinyhtml",
+        "tzlocal",
     ],
     # AppKit/Foundation/UserNotifications werden **lazy in Funktionen** importiert (damit die
     # Module ohne GUI importierbar bleiben). Explizit aufführen, damit sie sicher im Bundle
     # landen und nicht von der Import-Analyse übersehen werden.
-    "includes": ["sqlite3", "objc", "AppKit", "Foundation", "UserNotifications"],
+    "includes": ["google.protobuf", "sqlite3", "objc", "AppKit", "Foundation", "UserNotifications"],
 }
 
 _ICON = os.path.join(HERE, "icon.icns")
